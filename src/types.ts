@@ -128,6 +128,102 @@ export interface MeetingSession {
   updatedAt: string;
 }
 
+export type SlideInteractionType = 'word_cloud' | 'multiple_choice' | 'open_ended';
+
+export type SlideDisplayLayout = 'split' | 'full_results' | 'slide_only';
+
+export interface SlideInteractionConfig {
+  type: SlideInteractionType;
+  question: string;
+  subtitle?: string;
+  options?: string[]; // multiple_choice options
+  allowMultiple?: boolean; // multiple_choice or open_ended allow multiple
+  maxEntries?: number; // word_cloud max entries per participant (default 3)
+  displayLayout?: SlideDisplayLayout; // default 'split' for google_slide, 'full_results' for interactive
+}
+
+export interface PresentationSlide {
+  id: string;
+  kind: 'google_slide' | 'interactive';
+  title: string;
+  googleSlideNumber?: number; // 1-based slide index in Google Slides
+  googleSlideObjectId?: string; // Optional exact Google Slide ID e.g. "id.g2abc..." or "id.p3"
+  interaction?: SlideInteractionConfig | null;
+}
+
+export interface Presentation {
+  id: string;
+  title: string;
+  description?: string;
+  googleSlidesUrl: string;
+  googleSlidesId: string;
+  isPublishedUrl: boolean;
+  slides: PresentationSlide[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PresentationSlideResponse {
+  id: string;
+  presentationId: string;
+  slideId: string;
+  participantId: string;
+  participantName?: string;
+  participantAvatar?: string;
+  type: SlideInteractionType;
+  value: string | string[];
+  submittedAt: string;
+  highlighted?: boolean;
+}
+
+export interface WordCloudItem {
+  word: string;
+  count: number;
+}
+
+export interface PresentationSlideStats {
+  slideId: string;
+  type: SlideInteractionType;
+  totalResponses: number;
+  uniqueParticipants: number;
+  wordCloud?: WordCloudItem[];
+  choiceDistribution?: Record<string, number>;
+  openEndedEntries?: {
+    id: string;
+    text: string;
+    participantName?: string;
+    participantAvatar?: string;
+    submittedAt: string;
+    highlighted?: boolean;
+  }[];
+}
+
+export interface LivePresentationState {
+  isActive: boolean;
+  presentationId: string | null;
+  currentSlideIndex: number;
+  votingLocked: boolean;
+  showResultsOnScreen: boolean;
+  displayLayoutOverride?: SlideDisplayLayout | null;
+}
+
+export interface LivePresentationPublicState {
+  isActive: boolean;
+  presentationId: string;
+  presentationTitle: string;
+  googleSlidesUrl: string;
+  googleSlidesId: string;
+  isPublishedUrl: boolean;
+  currentSlideIndex: number;
+  totalSlides: number;
+  currentSlide: PresentationSlide | null;
+  votingLocked: boolean;
+  showResultsOnScreen: boolean;
+  displayLayoutOverride?: SlideDisplayLayout | null;
+  participantResponses: PresentationSlideResponse[];
+  slideStats: PresentationSlideStats | null;
+}
+
 export interface SessionPublicState {
   sessionId: string;
   sessionCode: string;
@@ -149,6 +245,7 @@ export interface SessionPublicState {
   recentFeedback: AnonymousFeedback[];
   leaderboard?: LeaderboardEntry[];
   sessionEnded?: boolean;
+  livePresentation?: LivePresentationPublicState | null;
 }
 
 export interface QuestionResultsSummary {
@@ -191,4 +288,7 @@ export interface MeetingStoreData {
   attendanceRecords?: AttendanceRecord[];
   feedback: AnonymousFeedback[];
   participantProfiles?: Record<string, { name: string; avatar: string }>;
+  presentations?: Presentation[];
+  presentationResponses?: PresentationSlideResponse[];
+  livePresentation?: LivePresentationState;
 }

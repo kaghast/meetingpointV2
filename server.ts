@@ -10,8 +10,16 @@ import {
   AnonymousFeedback, 
   QuestionResultsSummary, 
   LeaderboardEntry,
-  AttendanceRecord 
+  AttendanceRecord,
+  Presentation,
+  PresentationSlide,
+  PresentationSlideResponse,
+  PresentationSlideStats,
+  LivePresentationState,
+  LivePresentationPublicState,
+  SlideInteractionType
 } from './src/types';
+import { parseGoogleSlidesInput, sanitizeGoogleSlideObjectId } from './src/utils/googleSlides';
 
 const PORT = 3000;
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -48,7 +56,17 @@ const initialSeedData: MeetingStoreData = {
   answers: [],
   attendanceRecords: [],
   feedback: [],
-  participantProfiles: {}
+  participantProfiles: {},
+  presentations: [],
+  presentationResponses: [],
+  livePresentation: {
+    isActive: false,
+    presentationId: null,
+    currentSlideIndex: 0,
+    votingLocked: false,
+    showResultsOnScreen: true,
+    displayLayoutOverride: null,
+  },
 };
 
 // Storage helper functions
@@ -121,6 +139,16 @@ function loadData(): MeetingStoreData {
           isRead: fb.isRead !== undefined ? fb.isRead : false,
           isPublic: fb.isPublic !== undefined ? fb.isPublic : true,
         })),
+        presentations: Array.isArray(parsed.presentations) ? parsed.presentations : [],
+        presentationResponses: Array.isArray(parsed.presentationResponses) ? parsed.presentationResponses : [],
+        livePresentation: parsed.livePresentation || {
+          isActive: false,
+          presentationId: null,
+          currentSlideIndex: 0,
+          votingLocked: false,
+          showResultsOnScreen: true,
+          displayLayoutOverride: null,
+        },
       };
     }
   } catch (err) {
@@ -151,6 +179,171 @@ function getActiveSession(store: MeetingStoreData): MeetingSession | null {
     store.activeSessionId = active.id;
   }
   return active;
+}
+
+function computePresentationSlideStats(
+  slide: PresentationSlide,
+  responses: PresentationSlideResponse[]
+): PresentationSlideStats | null {
+  if (!slide.interaction) return null;
+  const slideResponses = responses.filter((r) => r.slideId === slide.id);
+  const uniqueParticipants = new Set(slideResponses.map((r) => r.participantId)).size;
+  const stats: PresentationSlideStats = {
+    slideId: slide.id,
+    type: slide.interaction.type,
+    totalResponses: slideResponses.length,
+    uniqueParticipants,
+  };
+
+  if (slide.interaction.type === 'word_cloud') {
+    const freqMap = new Map<string, { display: string; count: number }>();
+    slideResponses.forEach((resp) => {
+      const words = Array.isArray(resp.value) ? resp.value : [String(resp.value || '')];
+      words.forEach((raw) => {
+        const cleaned = String(raw).trim().replace(/\s+/g, ' ');
+        if (!cleaned) return;
+        const normalized = cleaned.toLocaleLowerCase('tr-TR');
+        const existing = freqMap.get(normalized);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          // Capitalize first letter cleanly for display
+          const display = cleaned.charAt(0).toLocaleUpperCase('tr-TR') + cleaned.slice(1);
+          freqMap.set(normalized, { display, count: 1 });
+        }
+      });
+    });
+    stats.wordCloud = Array.from(freqMap.values())
+      .map((item) => ({ word: item.display, count: item.count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 80);
+  } else if (slide.interaction.type === 'multiple_choice') {
+    const dist: Record<string, number> = {};
+    (slide.interaction.options || []).forEach((opt) => {
+      dist[opt] = 0;
+    });
+    slideResponses.forEach((resp) => {
+      if (Array.isArray(resp.value)) {
+        resp.value.forEach((v) => {
+          const key = String(v);
+          dist[key] = (dist[key] || 0) + 1;
+        });
+      } else {
+        const key = String(resp.value);
+        dist[key] = (dist[key] || 0) + 1;
+      }
+    });
+    stats.choiceDistribution = dist;
+  } else if (slide.interaction.type === 'open_ended') {
+    stats.openEndedEntries = slideResponses
+      .slice()
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .map((r) => ({
+        id: r.id,
+        text: Array.isArray(r.value) ? r.value.join(', ') : String(r.value),
+        participantName: r.participantName,
+        participantAvatar: r.participantAvatar,
+        submittedAt: r.submittedAt,
+        highlighted: Boolean(r.highlighted),
+      }));
+  }
+
+  return stats;
+}
+
+function buildLivePresentationPublicState(
+  store: MeetingStoreData,
+  participantId?: string
+): LivePresentationPublicState | null {
+  const live = store.livePresentation;
+  if (!live || !live.isActive || !live.presentationId) return null;
+
+  const pres = (store.presentations || []).find((p) => p.id === live.presentationId);
+  if (!pres || !pres.slides || pres.slides.length === 0) return null;
+
+  const clampedIndex = Math.max(0, Math.min(live.currentSlideIndex, pres.slides.length - 1));
+  const currentSlide = pres.slides[clampedIndex] || null;
+  const allResponses = (store.presentationResponses || []).filter((r) => r.presentationId === pres.id);
+  const participantResponses = participantId && currentSlide
+    ? allResponses.filter((r) => r.slideId === currentSlide.id && r.participantId === participantId)
+    : [];
+
+  const slideStats = currentSlide ? computePresentationSlideStats(currentSlide, allResponses) : null;
+
+  return {
+    isActive: true,
+    presentationId: pres.id,
+    presentationTitle: pres.title,
+    googleSlidesUrl: pres.googleSlidesUrl,
+    googleSlidesId: pres.googleSlidesId,
+    isPublishedUrl: pres.isPublishedUrl,
+    currentSlideIndex: clampedIndex,
+    totalSlides: pres.slides.length,
+    currentSlide,
+    votingLocked: Boolean(live.votingLocked),
+    showResultsOnScreen: live.showResultsOnScreen !== false,
+    displayLayoutOverride: live.displayLayoutOverride || null,
+    participantResponses,
+    slideStats,
+  };
+}
+
+function sanitizePresentationSlides(rawSlides: any[]): PresentationSlide[] {
+  if (!Array.isArray(rawSlides)) return [];
+  const validTypes: SlideInteractionType[] = ['word_cloud', 'multiple_choice', 'open_ended'];
+  return rawSlides.slice(0, 100).map((s, idx) => {
+    const kind = s?.kind === 'interactive' ? 'interactive' : 'google_slide';
+    const slideNumber = Number(s?.googleSlideNumber);
+    const id = typeof s?.id === 'string' && s.id.trim() ? s.id.trim().slice(0, 64) : `slide-${Date.now()}-${idx}`;
+    const title = typeof s?.title === 'string' && s.title.trim()
+      ? s.title.trim().slice(0, 140)
+      : kind === 'google_slide'
+      ? `Slayt ${!isNaN(slideNumber) && slideNumber >= 1 ? Math.floor(slideNumber) : idx + 1}`
+      : `İnteraktif Slayt ${idx + 1}`;
+
+    let interaction: PresentationSlide['interaction'] = null;
+    if (s?.interaction && validTypes.includes(s.interaction.type)) {
+      const iType = s.interaction.type as SlideInteractionType;
+      const rawOptions = Array.isArray(s.interaction.options)
+        ? s.interaction.options
+            .map((o: any) => String(o || '').trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 12)
+        : [];
+      const displayLayout = ['split', 'full_results', 'slide_only'].includes(s.interaction.displayLayout)
+        ? s.interaction.displayLayout
+        : kind === 'google_slide'
+        ? 'split'
+        : 'full_results';
+      const maxEntriesNum = Number(s.interaction.maxEntries);
+      interaction = {
+        type: iType,
+        question: String(s.interaction.question || '').trim().slice(0, 220) || 'Düşüncelerinizi paylaşın',
+        subtitle: s.interaction.subtitle ? String(s.interaction.subtitle).trim().slice(0, 240) : undefined,
+        options: iType === 'multiple_choice'
+          ? (rawOptions.length >= 2 ? rawOptions : ['Seçenek 1', 'Seçenek 2', 'Seçenek 3'])
+          : undefined,
+        allowMultiple: Boolean(s.interaction.allowMultiple),
+        maxEntries: iType === 'word_cloud'
+          ? (!isNaN(maxEntriesNum) ? Math.max(1, Math.min(5, Math.floor(maxEntriesNum))) : 3)
+          : undefined,
+        displayLayout,
+      };
+    }
+
+    return {
+      id,
+      kind,
+      title,
+      googleSlideNumber: kind === 'google_slide'
+        ? (!isNaN(slideNumber) && slideNumber >= 1 ? Math.floor(slideNumber) : idx + 1)
+        : undefined,
+      googleSlideObjectId: kind === 'google_slide'
+        ? sanitizeGoogleSlideObjectId(s?.googleSlideObjectId || '')
+        : undefined,
+      interaction,
+    };
+  });
 }
 
 // Active SSE client connections
@@ -482,6 +675,7 @@ async function startServer() {
         results: null,
         recentFeedback: [],
         leaderboard: [],
+        livePresentation: buildLivePresentationPublicState(store, participantId),
       });
     }
 
@@ -579,6 +773,7 @@ async function startServer() {
       results,
       recentFeedback: sessionFeedback,
       leaderboard,
+      livePresentation: buildLivePresentationPublicState(store, participantId),
     });
   });
 
@@ -971,6 +1166,16 @@ async function startServer() {
       sessionResults,
       leaderboard,
       sessionLeaderboards,
+      presentations: store.presentations || [],
+      presentationResponses: store.presentationResponses || [],
+      livePresentation: store.livePresentation || {
+        isActive: false,
+        presentationId: null,
+        currentSlideIndex: 0,
+        votingLocked: false,
+        showResultsOnScreen: true,
+        displayLayoutOverride: null,
+      },
     });
   });
 
@@ -1938,6 +2143,467 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/json');
     res.setHeader('Content-Disposition', `attachment; filename=meeting-poll-export-${Date.now()}.json`);
     res.send(JSON.stringify(store, null, 2));
+  });
+
+  // =========================================================================
+  // MENTIMETER-STYLE PRESENTATION MANAGEMENT & LIVE INTERACTIVE SLIDE ROUTES
+  // =========================================================================
+
+  // Public: Read current live presentation state (for participant or big-screen display)
+  app.get('/api/presentations/live', (req, res) => {
+    const participantId = req.headers['x-participant-id'] as string | undefined;
+    const store = loadData();
+    const livePayload = buildLivePresentationPublicState(store, participantId);
+    res.json({
+      livePresentation: livePayload,
+      activeParticipantCount: Math.max(1, participantHeartbeats.size),
+      sessionCode: store.sessionCode || '',
+    });
+  });
+
+  // Participant: Submit response to the currently active interactive slide
+  app.post('/api/participant/presentation-response', (req, res) => {
+    const {
+      participantId,
+      presentationId,
+      slideId,
+      value,
+      participantName,
+      participantAvatar,
+    } = req.body || {};
+
+    if (!participantId || !presentationId || !slideId || value === undefined || value === null) {
+      return res.status(400).json({ error: 'Katılımcı, slayt ve yanıt bilgileri zorunludur.' });
+    }
+
+    const store = loadData();
+    const live = store.livePresentation;
+    if (!live || !live.isActive || live.presentationId !== presentationId) {
+      return res.status(400).json({ error: 'Bu sunum şu anda canlı yayında değil.' });
+    }
+    if (live.votingLocked) {
+      return res.status(400).json({ error: 'Bu slayt için yanıt gönderimi kilitlenmiştir.' });
+    }
+
+    const pres = (store.presentations || []).find((p) => p.id === presentationId);
+    if (!pres) {
+      return res.status(404).json({ error: 'Sunum bulunamadı.' });
+    }
+
+    const slide = pres.slides.find((s) => s.id === slideId);
+    if (!slide || !slide.interaction) {
+      return res.status(400).json({ error: 'Bu slaytta aktif bir interaktif soru bulunmuyor.' });
+    }
+
+    store.presentationResponses = store.presentationResponses || [];
+    const existingForParticipant = store.presentationResponses.filter(
+      (r) => r.presentationId === presentationId && r.slideId === slideId && r.participantId === String(participantId)
+    );
+
+    const interaction = slide.interaction;
+    let normalizedValue: string | string[];
+
+    if (interaction.type === 'word_cloud') {
+      const maxEntries = interaction.maxEntries || 3;
+      const rawArr = Array.isArray(value) ? value : [String(value)];
+      const cleanedWords = rawArr
+        .map((w) => String(w || '').trim().replace(/\s+/g, ' ').slice(0, 36))
+        .filter(Boolean)
+        .slice(0, maxEntries);
+      if (cleanedWords.length === 0) {
+        return res.status(400).json({ error: 'Lütfen en az bir kelime veya kısa ifade girin.' });
+      }
+      if (existingForParticipant.length > 0) {
+        return res.status(400).json({ error: 'Bu kelime bulutu için yanıtınızı zaten gönderdiniz.' });
+      }
+      normalizedValue = cleanedWords;
+    } else if (interaction.type === 'multiple_choice') {
+      if (existingForParticipant.length > 0) {
+        return res.status(400).json({ error: 'Bu soru için oyunuzu zaten kullandınız.' });
+      }
+      const validOptions = new Set(interaction.options || []);
+      if (interaction.allowMultiple) {
+        const rawArr = Array.isArray(value) ? value : [value];
+        const filtered = rawArr.map((v) => String(v)).filter((v) => validOptions.has(v));
+        if (filtered.length === 0) {
+          return res.status(400).json({ error: 'Lütfen geçerli en az bir seçenek seçin.' });
+        }
+        normalizedValue = Array.from(new Set(filtered));
+      } else {
+        const strVal = String(value);
+        if (!validOptions.has(strVal)) {
+          return res.status(400).json({ error: 'Lütfen geçerli bir seçenek seçin.' });
+        }
+        normalizedValue = strVal;
+      }
+    } else {
+      // open_ended
+      if (!interaction.allowMultiple && existingForParticipant.length > 0) {
+        return res.status(400).json({ error: 'Bu soru için yanıtınızı zaten ilettiniz.' });
+      }
+      if (existingForParticipant.length >= 10) {
+        return res.status(400).json({ error: 'Maksimum gönderim sınırına ulaştınız.' });
+      }
+      const text = String(value || '').trim().slice(0, 320);
+      if (!text) {
+        return res.status(400).json({ error: 'Yanıt metni boş bırakılamaz.' });
+      }
+      normalizedValue = text;
+    }
+
+    const profile = store.participantProfiles?.[String(participantId)] || {
+      name: participantName ? String(participantName).trim().slice(0, 40) : 'Anonim Katılımcı',
+      avatar: participantAvatar ? String(participantAvatar).slice(0, 8) : '💬',
+    };
+
+    const newResponse: PresentationSlideResponse = {
+      id: 'pres-resp-' + Math.random().toString(36).substring(2, 10),
+      presentationId,
+      slideId,
+      participantId: String(participantId),
+      participantName: profile.name,
+      participantAvatar: profile.avatar,
+      type: interaction.type,
+      value: normalizedValue,
+      submittedAt: new Date().toISOString(),
+      highlighted: false,
+    };
+
+    store.presentationResponses.push(newResponse);
+    saveData(store);
+
+    const updatedStats = computePresentationSlideStats(
+      slide,
+      store.presentationResponses.filter((r) => r.presentationId === presentationId)
+    );
+
+    broadcastSSE('presentation-responses-updated', {
+      presentationId,
+      slideId,
+      stats: updatedStats,
+      newResponse,
+    });
+
+    res.json({
+      success: true,
+      response: newResponse,
+      slideStats: updatedStats,
+    });
+  });
+
+  // Admin: List presentations
+  app.get('/api/admin/presentations', verifyAdminAuth, (req, res) => {
+    const store = loadData();
+    res.json({
+      presentations: store.presentations || [],
+      presentationResponses: store.presentationResponses || [],
+      livePresentation: store.livePresentation || {
+        isActive: false,
+        presentationId: null,
+        currentSlideIndex: 0,
+        votingLocked: false,
+        showResultsOnScreen: true,
+        displayLayoutOverride: null,
+      },
+    });
+  });
+
+  // Admin: Create new Google Slides Presentation
+  app.post('/api/admin/presentations', verifyAdminAuth, (req, res) => {
+    const { title, description, googleSlidesUrl, slideCount, slides } = req.body || {};
+
+    if (!title || typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ error: 'Sunum başlığı zorunludur.' });
+    }
+
+    const parsed = parseGoogleSlidesInput(googleSlidesUrl || '');
+    if (!parsed.valid) {
+      return res.status(400).json({ error: parsed.error || 'Geçerli bir Google Slides bağlantısı girin.' });
+    }
+
+    const store = loadData();
+    store.presentations = store.presentations || [];
+
+    const nowIso = new Date().toISOString();
+    let finalSlides: PresentationSlide[];
+
+    if (Array.isArray(slides) && slides.length > 0) {
+      finalSlides = sanitizePresentationSlides(slides);
+    } else {
+      const count = Math.max(1, Math.min(50, Math.floor(Number(slideCount) || 5)));
+      finalSlides = Array.from({ length: count }, (_, idx) => ({
+        id: `slide-${Date.now()}-${idx + 1}`,
+        kind: 'google_slide' as const,
+        title: `Slayt ${idx + 1}`,
+        googleSlideNumber: idx + 1,
+        googleSlideObjectId: idx === 0 ? parsed.slideObjectId : undefined,
+        interaction: null,
+      }));
+    }
+
+    const newPresentation: Presentation = {
+      id: 'pres-' + Date.now(),
+      title: title.trim().slice(0, 160),
+      description: description ? String(description).trim().slice(0, 320) : undefined,
+      googleSlidesUrl: parsed.canonicalUrl,
+      googleSlidesId: parsed.googleSlidesId,
+      isPublishedUrl: parsed.isPublishedUrl,
+      slides: finalSlides,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    store.presentations.unshift(newPresentation);
+    saveData(store);
+    broadcastSSE('presentations-updated', { presentations: store.presentations });
+
+    res.json({ success: true, presentation: newPresentation });
+  });
+
+  // Admin: Update presentation metadata & slides
+  app.put('/api/admin/presentations/:id', verifyAdminAuth, (req, res) => {
+    const { id } = req.params;
+    const { title, description, googleSlidesUrl, slides } = req.body || {};
+
+    const store = loadData();
+    store.presentations = store.presentations || [];
+    const idx = store.presentations.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Sunum bulunamadı.' });
+    }
+
+    const existing = store.presentations[idx];
+    let updatedUrl = existing.googleSlidesUrl;
+    let updatedGoogleId = existing.googleSlidesId;
+    let updatedIsPublished = existing.isPublishedUrl;
+
+    if (googleSlidesUrl !== undefined && String(googleSlidesUrl).trim()) {
+      const parsed = parseGoogleSlidesInput(String(googleSlidesUrl));
+      if (!parsed.valid) {
+        return res.status(400).json({ error: parsed.error || 'Geçersiz Google Slides bağlantısı.' });
+      }
+      updatedUrl = parsed.canonicalUrl;
+      updatedGoogleId = parsed.googleSlidesId;
+      updatedIsPublished = parsed.isPublishedUrl;
+    }
+
+    const updatedSlides = Array.isArray(slides) ? sanitizePresentationSlides(slides) : existing.slides;
+    if (updatedSlides.length === 0) {
+      return res.status(400).json({ error: 'Sunumda en az 1 slayt bulunmalıdır.' });
+    }
+
+    const updatedPresentation: Presentation = {
+      ...existing,
+      title: title !== undefined && String(title).trim() ? String(title).trim().slice(0, 160) : existing.title,
+      description: description !== undefined ? String(description).trim().slice(0, 320) : existing.description,
+      googleSlidesUrl: updatedUrl,
+      googleSlidesId: updatedGoogleId,
+      isPublishedUrl: updatedIsPublished,
+      slides: updatedSlides,
+      updatedAt: new Date().toISOString(),
+    };
+
+    store.presentations[idx] = updatedPresentation;
+
+    // Clamp live slide index if this presentation is currently live
+    if (store.livePresentation?.isActive && store.livePresentation.presentationId === id) {
+      store.livePresentation.currentSlideIndex = Math.max(
+        0,
+        Math.min(store.livePresentation.currentSlideIndex, updatedSlides.length - 1)
+      );
+    }
+
+    saveData(store);
+    broadcastSSE('presentations-updated', { presentations: store.presentations });
+    if (store.livePresentation?.isActive && store.livePresentation.presentationId === id) {
+      broadcastSSE('presentation-state-changed', {
+        livePresentation: buildLivePresentationPublicState(store),
+      });
+    }
+
+    res.json({ success: true, presentation: updatedPresentation });
+  });
+
+  // Admin: Delete presentation
+  app.delete('/api/admin/presentations/:id', verifyAdminAuth, (req, res) => {
+    const { id } = req.params;
+    const store = loadData();
+    store.presentations = (store.presentations || []).filter((p) => p.id !== id);
+    store.presentationResponses = (store.presentationResponses || []).filter((r) => r.presentationId !== id);
+
+    if (store.livePresentation?.presentationId === id) {
+      store.livePresentation = {
+        isActive: false,
+        presentationId: null,
+        currentSlideIndex: 0,
+        votingLocked: false,
+        showResultsOnScreen: true,
+        displayLayoutOverride: null,
+      };
+      broadcastSSE('presentation-state-changed', { livePresentation: null });
+    }
+
+    saveData(store);
+    broadcastSSE('presentations-updated', { presentations: store.presentations });
+    res.json({ success: true });
+  });
+
+  // Admin: Control Live Presentation (Start, Navigate Slide, Lock Voting, Show/Hide Results, Stop)
+  app.post('/api/admin/presentations/live', verifyAdminAuth, (req, res) => {
+    const {
+      isActive,
+      presentationId,
+      currentSlideIndex,
+      votingLocked,
+      showResultsOnScreen,
+      displayLayoutOverride,
+    } = req.body || {};
+
+    const store = loadData();
+    const currentLive: LivePresentationState = store.livePresentation || {
+      isActive: false,
+      presentationId: null,
+      currentSlideIndex: 0,
+      votingLocked: false,
+      showResultsOnScreen: true,
+      displayLayoutOverride: null,
+    };
+
+    if (isActive === false) {
+      store.livePresentation = {
+        isActive: false,
+        presentationId: null,
+        currentSlideIndex: 0,
+        votingLocked: false,
+        showResultsOnScreen: true,
+        displayLayoutOverride: null,
+      };
+      saveData(store);
+      broadcastSSE('presentation-state-changed', { livePresentation: null });
+      return res.json({ success: true, livePresentation: store.livePresentation });
+    }
+
+    const targetPresId = presentationId || currentLive.presentationId;
+    const pres = (store.presentations || []).find((p) => p.id === targetPresId);
+    if (!pres) {
+      return res.status(404).json({ error: 'Canlı başlatılacak sunum bulunamadı.' });
+    }
+
+    const slideIdx = currentSlideIndex !== undefined
+      ? Math.max(0, Math.min(Math.floor(Number(currentSlideIndex) || 0), Math.max(0, pres.slides.length - 1)))
+      : currentLive.presentationId === pres.id
+      ? Math.max(0, Math.min(currentLive.currentSlideIndex, Math.max(0, pres.slides.length - 1)))
+      : 0;
+
+    // Reset display layout override when changing slides unless explicitly supplied
+    const slideChanged = currentLive.presentationId !== pres.id || currentLive.currentSlideIndex !== slideIdx;
+    const nextLayoutOverride = displayLayoutOverride !== undefined
+      ? displayLayoutOverride
+      : slideChanged
+      ? null
+      : currentLive.displayLayoutOverride || null;
+
+    store.livePresentation = {
+      isActive: true,
+      presentationId: pres.id,
+      currentSlideIndex: slideIdx,
+      votingLocked: votingLocked !== undefined ? Boolean(votingLocked) : (slideChanged ? false : currentLive.votingLocked),
+      showResultsOnScreen: showResultsOnScreen !== undefined ? Boolean(showResultsOnScreen) : (slideChanged ? true : currentLive.showResultsOnScreen),
+      displayLayoutOverride: nextLayoutOverride,
+    };
+
+    saveData(store);
+    const publicState = buildLivePresentationPublicState(store);
+    broadcastSSE('presentation-state-changed', { livePresentation: publicState });
+
+    res.json({
+      success: true,
+      livePresentation: store.livePresentation,
+      publicState,
+    });
+  });
+
+  // Admin: Reset responses for a specific presentation slide
+  app.post('/api/admin/presentations/:id/slides/:slideId/reset', verifyAdminAuth, (req, res) => {
+    const { id, slideId } = req.params;
+    const store = loadData();
+    store.presentationResponses = (store.presentationResponses || []).filter(
+      (r) => !(r.presentationId === id && r.slideId === slideId)
+    );
+    saveData(store);
+
+    const pres = (store.presentations || []).find((p) => p.id === id);
+    const slide = pres?.slides.find((s) => s.id === slideId);
+    const stats = slide ? computePresentationSlideStats(slide, []) : null;
+
+    broadcastSSE('presentation-responses-updated', {
+      presentationId: id,
+      slideId,
+      stats,
+      reset: true,
+    });
+
+    res.json({ success: true, slideStats: stats });
+  });
+
+  // Admin: Delete a specific response (moderation)
+  app.delete('/api/admin/presentations/:id/responses/:responseId', verifyAdminAuth, (req, res) => {
+    const { id, responseId } = req.params;
+    const store = loadData();
+    const target = (store.presentationResponses || []).find((r) => r.id === responseId && r.presentationId === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Yanıt bulunamadı.' });
+    }
+
+    store.presentationResponses = (store.presentationResponses || []).filter((r) => r.id !== responseId);
+    saveData(store);
+
+    const pres = (store.presentations || []).find((p) => p.id === id);
+    const slide = pres?.slides.find((s) => s.id === target.slideId);
+    const stats = slide
+      ? computePresentationSlideStats(slide, store.presentationResponses.filter((r) => r.presentationId === id))
+      : null;
+
+    broadcastSSE('presentation-responses-updated', {
+      presentationId: id,
+      slideId: target.slideId,
+      stats,
+    });
+
+    res.json({ success: true, slideStats: stats });
+  });
+
+  // Admin: Highlight / Spotlight an open-ended response
+  app.post('/api/admin/presentations/:id/responses/:responseId/highlight', verifyAdminAuth, (req, res) => {
+    const { id, responseId } = req.params;
+    const store = loadData();
+    const target = (store.presentationResponses || []).find((r) => r.id === responseId && r.presentationId === id);
+    if (!target) {
+      return res.status(404).json({ error: 'Yanıt bulunamadı.' });
+    }
+
+    const nextHighlighted = !target.highlighted;
+    // Only one highlighted card at a time on the same slide for crisp spotlighting
+    (store.presentationResponses || []).forEach((r) => {
+      if (r.presentationId === id && r.slideId === target.slideId) {
+        r.highlighted = r.id === responseId ? nextHighlighted : false;
+      }
+    });
+    saveData(store);
+
+    const pres = (store.presentations || []).find((p) => p.id === id);
+    const slide = pres?.slides.find((s) => s.id === target.slideId);
+    const stats = slide
+      ? computePresentationSlideStats(slide, (store.presentationResponses || []).filter((r) => r.presentationId === id))
+      : null;
+
+    broadcastSSE('presentation-responses-updated', {
+      presentationId: id,
+      slideId: target.slideId,
+      stats,
+    });
+
+    res.json({ success: true, highlighted: nextHighlighted, slideStats: stats });
   });
 
   // Vite middleware in dev mode / static build in production

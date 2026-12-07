@@ -16,7 +16,12 @@ import {
   MeetingSession,
   AttendanceRecord,
   AttendanceLocation,
-  AttendanceDeviceSignature
+  AttendanceDeviceSignature,
+  Presentation,
+  PresentationSlide,
+  PresentationSlideResponse,
+  LivePresentationState,
+  LivePresentationPublicState
 } from './types';
 import { getStoredParticipantProfile, saveParticipantProfile } from './utils/anonymous';
 
@@ -72,6 +77,19 @@ export default function App() {
   const [adminQuestions, setAdminQuestions] = useState<Question[]>([]);
   const [adminAnswers, setAdminAnswers] = useState<Answer[]>([]);
   const [adminSummaries, setAdminSummaries] = useState<Record<string, QuestionResultsSummary>>({});
+
+  // Presentations (Google Slides + Mentimeter interactive) state
+  const [presentations, setPresentations] = useState<Presentation[]>([]);
+  const [presentationResponses, setPresentationResponses] = useState<PresentationSlideResponse[]>([]);
+  const [livePresentationState, setLivePresentationState] = useState<LivePresentationState>({
+    isActive: false,
+    presentationId: null,
+    currentSlideIndex: 0,
+    votingLocked: false,
+    showResultsOnScreen: true,
+    displayLayoutOverride: null,
+  });
+  const [livePresentationPublic, setLivePresentationPublic] = useState<LivePresentationPublicState | null>(null);
 
   // Modals state
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
@@ -189,6 +207,7 @@ export default function App() {
         if (data.sessionEnded !== undefined) {
           setSessionEnded(Boolean(data.sessionEnded));
         }
+        setLivePresentationPublic(data.livePresentation || null);
       }
     } catch (err) {
       console.error('Failed to fetch session state:', err);
@@ -232,6 +251,11 @@ export default function App() {
         }
         if (data.sessionEnded !== undefined) {
           setSessionEnded(Boolean(data.sessionEnded));
+        }
+        setPresentations(data.presentations || []);
+        setPresentationResponses(data.presentationResponses || []);
+        if (data.livePresentation) {
+          setLivePresentationState(data.livePresentation);
         }
 
         const currentActive = (data.questions || []).find((q: Question) => q.id === data.activeQuestionId) || null;
@@ -405,6 +429,21 @@ export default function App() {
       });
 
       eventSource.addEventListener('attendance-stopped', () => {
+        fetchSessionState();
+        if (adminToken) fetchAdminData();
+      });
+
+      eventSource.addEventListener('presentations-updated', () => {
+        fetchSessionState();
+        if (adminToken) fetchAdminData();
+      });
+
+      eventSource.addEventListener('presentation-state-changed', () => {
+        fetchSessionState();
+        if (adminToken) fetchAdminData();
+      });
+
+      eventSource.addEventListener('presentation-responses-updated', () => {
         fetchSessionState();
         if (adminToken) fetchAdminData();
       });
@@ -1006,6 +1045,220 @@ export default function App() {
     }
   };
 
+  // Presentation Admin & Participant Handlers
+  const handleCreatePresentation = async (payload: {
+    title: string;
+    description?: string;
+    googleSlidesUrl: string;
+    slideCount: number;
+  }): Promise<Presentation | null> => {
+    if (!adminToken) return null;
+    try {
+      const res = await fetch('/api/admin/presentations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.presentation) {
+        await fetchAdminData();
+        return data.presentation;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleUpdatePresentation = async (
+    id: string,
+    payload: {
+      title?: string;
+      description?: string;
+      googleSlidesUrl?: string;
+      slides?: PresentationSlide[];
+    }
+  ): Promise<Presentation | null> => {
+    if (!adminToken) return null;
+    try {
+      const res = await fetch(`/api/admin/presentations/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.presentation) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return data.presentation;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleDeletePresentation = async (id: string): Promise<boolean> => {
+    if (!adminToken) return false;
+    try {
+      const res = await fetch(`/api/admin/presentations/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
+      if (res.ok) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleUpdateLivePresentation = async (
+    patch: Partial<LivePresentationState>
+  ): Promise<boolean> => {
+    if (!adminToken) return false;
+    try {
+      const res = await fetch('/api/admin/presentations/live', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(patch),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (data.livePresentation) {
+          setLivePresentationState(data.livePresentation);
+        }
+        await fetchSessionState();
+        await fetchAdminData();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleResetSlideResponses = async (
+    presentationId: string,
+    slideId: string
+  ): Promise<boolean> => {
+    if (!adminToken) return false;
+    try {
+      const res = await fetch(
+        `/api/admin/presentations/${encodeURIComponent(presentationId)}/slides/${encodeURIComponent(slideId)}/reset`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+          },
+        }
+      );
+      if (res.ok) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleHighlightSlideResponse = async (
+    presentationId: string,
+    responseId: string
+  ): Promise<boolean> => {
+    if (!adminToken) return false;
+    try {
+      const res = await fetch(
+        `/api/admin/presentations/${encodeURIComponent(presentationId)}/responses/${encodeURIComponent(responseId)}/highlight`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+          },
+        }
+      );
+      if (res.ok) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleDeleteSlideResponse = async (
+    presentationId: string,
+    responseId: string
+  ): Promise<boolean> => {
+    if (!adminToken) return false;
+    try {
+      const res = await fetch(
+        `/api/admin/presentations/${encodeURIComponent(presentationId)}/responses/${encodeURIComponent(responseId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+          },
+        }
+      );
+      if (res.ok) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSubmitPresentationResponse = async (
+    presentationId: string,
+    slideId: string,
+    value: string | string[]
+  ): Promise<{ success: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/participant/presentation-response', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          participantId,
+          participantName: profile.name,
+          participantAvatar: profile.avatar,
+          presentationId,
+          slideId,
+          value,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await fetchSessionState();
+        return { success: true };
+      }
+      return { success: false, error: data.error || 'Yanıtınız iletilemedi.' };
+    } catch {
+      return { success: false, error: 'Sunucu bağlantı hatası oluştu.' };
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans antialiased selection:bg-blue-100 selection:text-blue-900">
       {/* App Header */}
@@ -1081,6 +1334,16 @@ export default function App() {
             onStopAttendance={handleStopAttendance}
             onRefreshAttendance={fetchAdminData}
             onLogout={handleAdminLogout}
+            presentations={presentations}
+            presentationResponses={presentationResponses}
+            livePresentation={livePresentationState}
+            onCreatePresentation={handleCreatePresentation}
+            onUpdatePresentation={handleUpdatePresentation}
+            onDeletePresentation={handleDeletePresentation}
+            onUpdateLivePresentation={handleUpdateLivePresentation}
+            onResetSlideResponses={handleResetSlideResponses}
+            onHighlightSlideResponse={handleHighlightSlideResponse}
+            onDeleteSlideResponse={handleDeleteSlideResponse}
           />
         ) : (
           <ParticipantView
@@ -1102,11 +1365,13 @@ export default function App() {
             attendanceSecondsLeft={attendanceSecondsLeft}
             results={results}
             feedbackList={feedbackList}
+            livePresentation={livePresentationPublic}
             onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
             onSubmitAnswer={handleSubmitAnswer}
             onSubmitAttendance={handleSubmitAttendance}
             onSubmitFeedback={handleSubmitFeedback}
             onUpvoteFeedback={handleUpvoteFeedback}
+            onSubmitPresentationResponse={handleSubmitPresentationResponse}
           />
         )}
       </main>

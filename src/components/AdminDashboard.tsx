@@ -41,7 +41,9 @@ import {
   UserCheck,
   Square,
   ArrowRight,
-  Loader2
+  Loader2,
+  Presentation as PresentationIcon,
+  Menu
 } from 'lucide-react';
 import { 
   Question, 
@@ -51,12 +53,18 @@ import {
   LeaderboardEntry, 
   MeetingSession, 
   QuestionType,
-  AttendanceRecord
+  AttendanceRecord,
+  Presentation,
+  PresentationSlide,
+  PresentationSlideResponse,
+  LivePresentationState
 } from '../types';
 import { downloadCSV, generateSessionAnswersCSV } from '../utils/csv';
 import { SessionEditorModal } from './SessionEditorModal';
 import { AttendanceModal } from './AttendanceModal';
 import { SessionResultsModal } from './SessionResultsModal';
+import { PresentationManager } from './PresentationManager';
+import { PresentationLiveStage } from './PresentationLiveStage';
 
 interface AdminDashboardProps {
   adminToken: string;
@@ -105,6 +113,30 @@ interface AdminDashboardProps {
   onStopAttendance: (sessionId?: string) => Promise<boolean>;
   onRefreshAttendance?: () => void;
   onLogout?: () => void;
+  // Presentation operations (Google Slides + Mentimeter Interactive)
+  presentations: Presentation[];
+  presentationResponses: PresentationSlideResponse[];
+  livePresentation: LivePresentationState;
+  onCreatePresentation: (payload: {
+    title: string;
+    description?: string;
+    googleSlidesUrl: string;
+    slideCount: number;
+  }) => Promise<Presentation | null>;
+  onUpdatePresentation: (
+    id: string,
+    payload: {
+      title?: string;
+      description?: string;
+      googleSlidesUrl?: string;
+      slides?: PresentationSlide[];
+    }
+  ) => Promise<Presentation | null>;
+  onDeletePresentation: (id: string) => Promise<boolean>;
+  onUpdateLivePresentation: (patch: Partial<LivePresentationState>) => Promise<boolean>;
+  onResetSlideResponses: (presentationId: string, slideId: string) => Promise<boolean>;
+  onHighlightSlideResponse: (presentationId: string, responseId: string) => Promise<boolean>;
+  onDeleteSlideResponse: (presentationId: string, responseId: string) => Promise<boolean>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -151,11 +183,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onStopAttendance,
   onRefreshAttendance,
   onLogout,
+  presentations = [],
+  presentationResponses = [],
+  livePresentation,
+  onCreatePresentation,
+  onUpdatePresentation,
+  onDeletePresentation,
+  onUpdateLivePresentation,
+  onResetSlideResponses,
+  onHighlightSlideResponse,
+  onDeleteSlideResponse,
 }) => {
-  const [activeTab, setActiveTab] = useState<'sessions' | 'archived' | 'live' | 'panel' | 'leaderboard' | 'feedback' | 'settings'>('sessions');
+  const [activeTab, setActiveTab] = useState<
+    'presentations' | 'sessions' | 'archived' | 'live' | 'panel' | 'leaderboard' | 'feedback' | 'settings'
+  >('presentations');
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isPresenterStageOpen, setIsPresenterStageOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [deleteSessionConfirmId, setDeleteSessionConfirmId] = useState<string | null>(null);
   const [resetConfirm, setResetConfirm] = useState<'current' | 'all' | null>(null);
+
+  const activeLivePresentation = useMemo(
+    () => presentations.find((p) => p.id === livePresentation?.presentationId) || null,
+    [presentations, livePresentation?.presentationId]
+  );
 
   // Filter sessions: archived vs active session
   const archivedSessions = useMemo(() => {
@@ -406,284 +457,433 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     downloadCSV(`meeting-answers-${sessionCode}-${Date.now()}.csv`, csvData);
   };
 
+  type AdminTabId =
+    | 'presentations'
+    | 'sessions'
+    | 'archived'
+    | 'live'
+    | 'panel'
+    | 'leaderboard'
+    | 'feedback'
+    | 'settings';
+
+  interface SidebarNavItem {
+    id: AdminTabId;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    count?: number;
+    highlight?: string;
+    badgeCount?: number;
+  }
+
+  const sidebarGroups: { label: string; items: SidebarNavItem[] }[] = [
+    {
+      label: 'Ana Menü',
+      items: [
+        {
+          id: 'presentations',
+          label: 'Sunum Yönetimi',
+          icon: PresentationIcon,
+          count: presentations.length,
+          highlight: livePresentation?.isActive ? 'Canlı' : undefined,
+        },
+        {
+          id: 'sessions',
+          label: 'Oturumlar',
+          icon: Calendar,
+          count: activeSession ? 1 : 0,
+        },
+        {
+          id: 'live',
+          label: 'Canlı Kontrol',
+          icon: Radio,
+        },
+        {
+          id: 'panel',
+          label: 'Soru Bankası',
+          icon: Layers,
+          count: questions.length,
+        },
+      ],
+    },
+    {
+      label: 'Etkileşim',
+      items: [
+        {
+          id: 'feedback',
+          label: 'Anonim Soru & Görüş',
+          icon: MessageSquare,
+          count: feedback.length,
+          badgeCount: unreadFeedbackCount > 0 ? unreadFeedbackCount : undefined,
+        },
+        {
+          id: 'leaderboard',
+          label: 'Liderlik Tablosu',
+          icon: Trophy,
+          count: leaderboard.length,
+        },
+        {
+          id: 'archived',
+          label: 'Arşivlenen Oturumlar',
+          icon: Archive,
+          count: archivedSessions.length,
+        },
+      ],
+    },
+    {
+      label: 'Sistem',
+      items: [
+        {
+          id: 'settings',
+          label: 'Ayarlar & Dışa Aktar',
+          icon: KeyRound,
+        },
+      ],
+    },
+  ];
+
+  const activeNavLabel =
+    sidebarGroups.flatMap((g) => g.items).find((item) => item.id === activeTab)?.label ||
+    'Yönetim Paneli';
+
+  const renderSidebarNav = (closeMobile?: boolean) => (
+    <nav className="space-y-5">
+      {sidebarGroups.map((group) => (
+        <div key={group.label} className="space-y-1">
+          <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+            {group.label}
+          </div>
+          <div className="space-y-0.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  id={`admin-nav-${item.id}`}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    if (closeMobile) setIsMobileSidebarOpen(false);
+                  }}
+                  className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-white' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {item.highlight && (
+                      <span
+                        className={`text-[10px] font-bold ${
+                          isActive ? 'text-blue-100' : 'text-blue-600'
+                        }`}
+                      >
+                        {item.highlight}
+                      </span>
+                    )}
+                    {item.badgeCount !== undefined ? (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
+                          isActive
+                            ? 'bg-white/20 text-white'
+                            : 'bg-rose-600 text-white'
+                        }`}
+                      >
+                        {item.badgeCount}
+                      </span>
+                    ) : item.count !== undefined ? (
+                      <span
+                        className={`text-[11px] font-mono font-semibold tabular-nums ${
+                          isActive ? 'text-blue-100' : 'text-slate-400'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    ) : null}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+
+      {/* Active Session Summary Footer in Sidebar */}
+      <div className="pt-4 border-t border-slate-100 px-3 space-y-1.5">
+        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+          Aktif Oturum
+        </div>
+        <div className="text-xs font-bold text-slate-900 truncate">{sessionTitle || 'Oturum'}</div>
+        <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+          #{sessionCode} · {participantCount} katılımcı
+        </div>
+        {livePresentation?.isActive && activeLivePresentation && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsPresenterStageOpen(true);
+              if (closeMobile) setIsMobileSidebarOpen(false);
+            }}
+            className="mt-2 w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Radio className="w-3.5 h-3.5 text-blue-400" />
+            <span>Canlı Sahneye Dön</span>
+          </button>
+        )}
+      </div>
+    </nav>
+  );
+
   return (
-    <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-6">
-      {/* Attendance Action Notification Banner */}
-      {attendanceNotification && (
-        <div className={`p-4 rounded-2xl border flex items-center justify-between gap-3 shadow-md animate-in slide-in-from-top-2 duration-200 ${
-          attendanceNotification.type === 'success'
-            ? 'bg-emerald-600 text-white border-emerald-700'
-            : 'bg-rose-600 text-white border-rose-700'
-        }`}>
-          <div className="flex items-center gap-2.5 font-bold text-xs sm:text-sm">
-            {attendanceNotification.type === 'success' ? (
-              <CheckCircle className="w-5 h-5 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-5 h-5 shrink-0" />
-            )}
-            <span>{attendanceNotification.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setAttendanceNotification(null)}
-            className="p-1 hover:bg-white/20 rounded-lg transition-colors cursor-pointer text-white"
+    <div className="w-full max-w-[1480px] mx-auto px-3 sm:px-6 py-4 sm:py-6 flex flex-col lg:flex-row gap-6 items-start">
+      {/* Mobile Sidebar Trigger Bar */}
+      <div className="lg:hidden w-full bg-white rounded-2xl border border-slate-200 px-4 py-2.5 flex items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={() => setIsMobileSidebarOpen(true)}
+          className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer"
+        >
+          <Menu className="w-4 h-4 text-slate-600" />
+          <span>Menü</span>
+          <span className="text-slate-300">/</span>
+          <span className="text-blue-600">{activeNavLabel}</span>
+        </button>
+        <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+          #{sessionCode} · {participantCount} kişi
+        </span>
+      </div>
+
+      {/* Mobile Sidebar Drawer */}
+      {isMobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+          onClick={() => setIsMobileSidebarOpen(false)}
+        >
+          <aside
+            className="w-72 max-w-[85vw] h-full bg-white p-4 overflow-y-auto shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
           >
-            <X className="w-4 h-4" />
-          </button>
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <span className="text-sm font-extrabold text-slate-900">Yönetim Menüsü</span>
+              <button
+                type="button"
+                onClick={() => setIsMobileSidebarOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderSidebarNav(true)}
+          </aside>
         </div>
       )}
 
-      {/* Top Banner: Active Session Snapshot */}
-      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-100 text-blue-800">
-              Aktif Oturum: #{sessionCode}
-            </span>
-            {isArchived ? (
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700 flex items-center gap-1">
-                <Archive className="w-3 h-3" />
-                <span>Arşivde (Sonuçlar Gizli)</span>
-              </span>
-            ) : sessionEnded ? (
-              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-800 flex items-center gap-1">
-                <Trophy className="w-3 h-3 text-purple-600" />
-                <span>Oturum Tamamlandı (Sonuçlar Açıklandı)</span>
-              </span>
-            ) : (
-              <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold flex items-center gap-1 ${
-                pollStatus === 'open' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
-              }`}>
-                <span className={`w-2 h-2 rounded-full ${pollStatus === 'open' ? 'bg-emerald-600 animate-pulse' : 'bg-amber-600'}`} />
-                <span>{pollStatus === 'open' ? 'Canlı Oylama Açık' : 'Oylama Durduruldu'}</span>
-              </span>
-            )}
-          </div>
-          <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-            {sessionTitle}
-          </h2>
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 pt-0.5">
-            {sessionDate && (
-              <span className="flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5 text-blue-600" />
-                <span>{sessionDate}</span>
-              </span>
-            )}
-            {startTime && endTime && (
-              <span className="flex items-center gap-1">
-                <Clock className="w-3.5 h-3.5 text-emerald-600" />
-                <span>{startTime} - {endTime}</span>
-              </span>
-            )}
-            <span>•</span>
-            <span>{participantCount} Canlı Katılımcı</span>
-            <span>•</span>
-            <span>{answers.length} Toplam Yanıt</span>
-            <span>•</span>
-            <span>{questions.length} Soru Bankası</span>
-            {unreadFeedbackCount > 0 && (
-              <>
-                <span>•</span>
-                <span className="text-rose-600 font-bold flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
-                  <span>{unreadFeedbackCount} Okunmamış Soru / Görüş</span>
-                </span>
-              </>
-            )}
-          </div>
-        </div>
+      {/* Desktop Left Navigation Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-20 bg-white rounded-2xl border border-slate-200 p-3">
+        {renderSidebarNav(false)}
+      </aside>
 
-        {/* Quick Session Header Action: Only Oturumu Bitir */}
-        <div className="flex flex-wrap items-center gap-2">
-          {sessionEnded ? (
+      {/* Main Right Workspace */}
+      <div className="flex-1 min-w-0 w-full space-y-5">
+        {/* Single Attendance / Action Notification Banner */}
+        {attendanceNotification && (
+          <div
+            className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold ${
+              attendanceNotification.type === 'success'
+                ? 'bg-emerald-50 text-emerald-900 border-emerald-200'
+                : 'bg-rose-50 text-rose-900 border-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {attendanceNotification.type === 'success' ? (
+                <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              )}
+              <span>{attendanceNotification.text}</span>
+            </div>
             <button
               type="button"
-              onClick={() => onToggleSessionEnded(false)}
-              className="px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer bg-purple-100 hover:bg-purple-200 text-purple-900 border border-purple-200"
-              title="Tamamlanan oturumu yeniden aktif hale getir"
+              onClick={() => setAttendanceNotification(null)}
+              className="p-1 hover:bg-black/5 rounded-lg transition-colors cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Oturumu Yeniden Aç</span>
+              <X className="w-4 h-4" />
             </button>
-          ) : (
-            <button
-              type="button"
-              id="admin-btn-end-session"
-              onClick={() => setIsEndSessionModalOpen(true)}
-              className="px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer bg-rose-600 hover:bg-rose-700 text-white"
-              title="Toplantı oturumunu sonlandır"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Oturumu Bitir</span>
-            </button>
-          )}
-        </div>
-      </div>
+          </div>
+        )}
 
-      {/* Live 90-Second Attendance Banner */}
-      {isAttendanceRunning && (
-        <div className="bg-gradient-to-r from-indigo-900 via-indigo-800 to-indigo-900 text-white rounded-3xl p-5 shadow-lg border border-indigo-700 flex flex-col sm:flex-row sm:items-center justify-between gap-4 animate-in fade-in duration-200">
-          <div className="flex items-center gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 text-emerald-400 flex items-center justify-center shrink-0 border border-white/10">
-              <Clock className="w-6 h-6 animate-spin" style={{ animationDuration: '4s' }} />
+        {/* Active Session Snapshot Header (Streamlined: only Oturumu Bitir / Oturumu Yeniden Aç) */}
+        <div className="bg-white rounded-2xl border border-slate-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-semibold text-slate-500">
+              <span className="font-mono font-bold text-blue-700">#{sessionCode}</span>
+              <span>·</span>
+              <span
+                className={
+                  isArchived
+                    ? 'text-slate-600'
+                    : sessionEnded
+                    ? 'text-purple-700'
+                    : pollStatus === 'open'
+                    ? 'text-emerald-700'
+                    : 'text-amber-700'
+                }
+              >
+                {isArchived
+                  ? 'Arşivde (Sonuçlar Gizli)'
+                  : sessionEnded
+                  ? 'Oturum Tamamlandı'
+                  : pollStatus === 'open'
+                  ? 'Canlı Oylama Açık'
+                  : 'Oylama Beklemede'}
+              </span>
+              {sessionDate && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono tabular-nums">{sessionDate}</span>
+                </>
+              )}
+              {startTime && endTime && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono tabular-nums">
+                    {startTime} - {endTime}
+                  </span>
+                </>
+              )}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm sm:text-base font-extrabold text-white">Canlı Yoklama Periyodu Devam Ediyor</span>
-                <span className="px-2.5 py-0.5 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-xs font-bold rounded-full animate-pulse">
-                  {attendanceSecondsLeft !== null && attendanceSecondsLeft !== undefined ? attendanceSecondsLeft : 90}s Kaldı
-                </span>
-              </div>
-              <p className="text-xs text-indigo-200 mt-1">
-                Öğrenci numarası, ad soyad, Lat-Long Geofencing ve cihaz imzaları toplanıyor. 90 saniye sonunda sistem otomatik duracaktır.
-              </p>
+
+            <h2 className="text-lg font-extrabold text-slate-900 tracking-tight truncate">
+              {sessionTitle}
+            </h2>
+
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
+              <span>{participantCount} Canlı Katılımcı</span>
+              <span>·</span>
+              <span>{answers.length} Toplam Yanıt</span>
+              <span>·</span>
+              <span>{questions.length} Soru Bankası</span>
+              {unreadFeedbackCount > 0 && (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('feedback')}
+                    className="text-rose-600 font-bold hover:underline cursor-pointer"
+                  >
+                    {unreadFeedbackCount} Okunmamış Soru / Görüş
+                  </button>
+                </>
+              )}
             </div>
           </div>
+
+          {/* Quick Session Header Action: Strictly only Oturumu Bitir / Oturumu Yeniden Aç */}
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setAttendanceTargetSession(activeSessionObj || null);
-                setIsAttendanceModalOpen(true);
-              }}
-              className="px-4 py-2 bg-white text-indigo-950 hover:bg-indigo-50 font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              Verileri Gör ({attendanceRecords.filter(r => r.sessionId === activeSessionId).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => onStopAttendance(activeSessionId)}
-              className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl shadow-xs transition-colors cursor-pointer"
-            >
-              Yoklamayı Durdur
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Admin Tabs */}
-      <div className="flex border-b border-slate-200 overflow-x-auto gap-1 text-xs font-semibold">
-        <button
-          type="button"
-          onClick={() => setActiveTab('sessions')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'sessions'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Calendar className="w-4 h-4" />
-          <span>Oturumlar {activeSession ? '(Aktif)' : '(0)'}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('archived')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'archived'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Archive className="w-4 h-4 text-amber-600" />
-          <span>Arşivlenen Oturumlar ({archivedSessions.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('live')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'live'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Radio className="w-4 h-4" />
-          <span>Canlı Kontrol</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('panel')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'panel'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Layers className="w-4 h-4" />
-          <span>Soru Bankası ({questions.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('leaderboard')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'leaderboard'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Trophy className="w-4 h-4 text-amber-500" />
-          <span>Liderlik Tablosu ({leaderboard.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('feedback')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'feedback'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <MessageSquare className="w-4 h-4" />
-          <span>Anonim Soru &amp; Görüşler ({feedback.length})</span>
-          {unreadFeedbackCount > 0 && (
-            <span className="px-1.5 py-0.2 bg-rose-500 text-white rounded-full text-[10px] font-bold">
-              {unreadFeedbackCount}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className={`px-4 py-2.5 border-b-2 transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-            activeTab === 'settings'
-              ? 'border-blue-600 text-blue-600'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <KeyRound className="w-4 h-4" />
-          <span>Ayarlar &amp; Dışa Aktar</span>
-        </button>
-      </div>
-
-      {/* Attendance Action Feedback Toast / Notification */}
-      {attendanceNotification && (
-        <div className={`p-4 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 shadow-sm animate-in fade-in slide-in-from-top-2 duration-200 ${
-          attendanceNotification.type === 'success'
-            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-            : 'bg-red-50 border-red-200 text-red-900'
-        }`}>
-          <div className="flex items-center gap-2.5">
-            {attendanceNotification.type === 'success' ? (
-              <CheckCircle className="w-5 h-5 text-emerald-600 shrink-0" />
+            {sessionEnded ? (
+              <button
+                type="button"
+                onClick={() => onToggleSessionEnded(false)}
+                className="px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer bg-purple-100 hover:bg-purple-200 text-purple-900 border border-purple-200 whitespace-nowrap"
+                title="Tamamlanan oturumu yeniden aktif hale getir"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Oturumu Yeniden Aç</span>
+              </button>
             ) : (
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+              <button
+                type="button"
+                id="admin-btn-end-session"
+                onClick={() => setIsEndSessionModalOpen(true)}
+                className="px-4 py-2 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer bg-rose-600 hover:bg-rose-700 text-white whitespace-nowrap"
+                title="Toplantı oturumunu sonlandır"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Oturumu Bitir</span>
+              </button>
             )}
-            <span>{attendanceNotification.text}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setAttendanceNotification(null)}
-            className="text-slate-400 hover:text-slate-700 p-1 rounded-lg cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
         </div>
-      )}
+
+        {/* Live 90-Second Attendance Banner */}
+        {isAttendanceRunning && (
+          <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-white/10 text-emerald-400 flex items-center justify-center shrink-0">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-extrabold text-white">
+                    Canlı Yoklama Periyodu Devam Ediyor
+                  </span>
+                  <span className="text-xs font-mono font-bold text-emerald-400 tabular-nums">
+                    · {attendanceSecondsLeft !== null && attendanceSecondsLeft !== undefined ? attendanceSecondsLeft : 90}s kaldı
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Öğrenci numarası, ad soyad, konum ve cihaz imzaları toplanıyor. 90 saniye sonunda otomatik durur.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setAttendanceTargetSession(activeSessionObj || null);
+                  setIsAttendanceModalOpen(true);
+                }}
+                className="px-3.5 py-2 bg-white text-slate-900 hover:bg-slate-100 font-bold text-xs rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Verileri Gör ({attendanceRecords.filter((r) => r.sessionId === activeSessionId).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => onStopAttendance(activeSessionId)}
+                className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition-colors whitespace-nowrap cursor-pointer"
+              >
+                Yoklamayı Durdur
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 0: PRESENTATIONS MANAGEMENT (Google Slides + Mentimeter Interactive) */}
+        {activeTab === 'presentations' && (
+          <PresentationManager
+            presentations={presentations}
+            presentationResponses={presentationResponses}
+            livePresentation={livePresentation}
+            onCreatePresentation={onCreatePresentation}
+            onUpdatePresentation={onUpdatePresentation}
+            onDeletePresentation={onDeletePresentation}
+            onStartLivePresentation={async (presentationId, slideIndex = 0) => {
+              return await onUpdateLivePresentation({
+                isActive: true,
+                presentationId,
+                currentSlideIndex: slideIndex,
+                votingLocked: false,
+                showResultsOnScreen: true,
+                displayLayoutOverride: null,
+              });
+            }}
+            onStopLivePresentation={async () => {
+              setIsPresenterStageOpen(false);
+              return await onUpdateLivePresentation({ isActive: false });
+            }}
+            onOpenLiveStage={() => setIsPresenterStageOpen(true)}
+          />
+        )}
 
       {/* TAB 1: SESSIONS MANAGEMENT - ONLY ACTIVE SESSION */}
       {activeTab === 'sessions' && (
@@ -2322,6 +2522,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </div>
         </div>
+      )}
+      </div>
+
+      {/* Fullscreen Mentimeter Presenter Stage */}
+      {isPresenterStageOpen && activeLivePresentation && livePresentation?.isActive && (
+        <PresentationLiveStage
+          presentation={activeLivePresentation}
+          liveState={livePresentation}
+          responses={presentationResponses}
+          sessionCode={sessionCode}
+          participantCount={participantCount}
+          onUpdateLiveState={onUpdateLivePresentation}
+          onResetSlideResponses={onResetSlideResponses}
+          onHighlightResponse={onHighlightSlideResponse}
+          onDeleteResponse={onDeleteSlideResponse}
+          onExitStage={async (stopLiveSession) => {
+            setIsPresenterStageOpen(false);
+            if (stopLiveSession) {
+              await onUpdateLivePresentation({ isActive: false });
+            }
+          }}
+        />
       )}
     </div>
   );

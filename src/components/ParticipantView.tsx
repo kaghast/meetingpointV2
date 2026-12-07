@@ -21,8 +21,17 @@ import {
   Eye,
   EyeOff
 } from 'lucide-react';
-import { Question, Answer, AnonymousFeedback, QuestionResultsSummary, ParticipantProfile, AttendanceRecord } from '../types';
+import {
+  Question,
+  Answer,
+  AnonymousFeedback,
+  QuestionResultsSummary,
+  ParticipantProfile,
+  AttendanceRecord,
+  LivePresentationPublicState,
+} from '../types';
 import { AttendanceForm } from './AttendanceForm';
+import { ParticipantPresentationCard } from './ParticipantPresentationCard';
 
 interface ParticipantViewProps {
   participantId: string;
@@ -43,11 +52,17 @@ interface ParticipantViewProps {
   attendanceSecondsLeft?: number | null;
   results: QuestionResultsSummary | null;
   feedbackList: AnonymousFeedback[];
+  livePresentation?: LivePresentationPublicState | null;
   onOpenLeaderboard: () => void;
   onSubmitAnswer: (questionId: string, value: any) => Promise<{ success: boolean; isCorrect?: boolean; pointsEarned?: number; error?: string }>;
   onSubmitAttendance: (data: { studentNumber: string; fullName: string; location: any; deviceSignature: any }) => Promise<{ success: boolean; record?: AttendanceRecord; error?: string }>;
   onSubmitFeedback: (message: string, category: 'feedback' | 'question' | 'suggestion', isPublic?: boolean) => Promise<boolean>;
   onUpvoteFeedback: (feedbackId: string) => Promise<boolean>;
+  onSubmitPresentationResponse?: (
+    presentationId: string,
+    slideId: string,
+    value: string | string[]
+  ) => Promise<{ success: boolean; error?: string }>;
 }
 
 export const ParticipantView: React.FC<ParticipantViewProps> = ({
@@ -69,11 +84,13 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
   attendanceSecondsLeft,
   results,
   feedbackList,
+  livePresentation = null,
   onOpenLeaderboard,
   onSubmitAnswer,
   onSubmitAttendance,
   onSubmitFeedback,
   onUpvoteFeedback,
+  onSubmitPresentationResponse,
 }) => {
   // Active response state
   const [textInput, setTextInput] = useState('');
@@ -245,8 +262,9 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-          <span>Canlı Oturum Sorusu</span>
-          {activeQuestion && pollStatus === 'open' && !hasAnswered && !sessionEnded && !isArchived && (
+          <span>{livePresentation?.isActive ? 'Canlı Sunum' : 'Canlı Oturum Sorusu'}</span>
+          {((livePresentation?.isActive && livePresentation.currentSlide?.interaction && !livePresentation.votingLocked) ||
+            (activeQuestion && pollStatus === 'open' && !hasAnswered && !sessionEnded && !isArchived)) && (
             <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse inline-block ml-0.5" />
           )}
         </button>
@@ -270,10 +288,24 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
         </button>
       </div>
 
-      {/* TAB 1: ACTIVE QUESTION / POLL */}
+      {/* TAB 1: ACTIVE QUESTION / POLL / LIVE PRESENTATION */}
       {activeTab === 'poll' && (
         <div className="space-y-4">
-          {sessionEnded && !isArchived ? (
+          {livePresentation?.isActive && onSubmitPresentationResponse ? (
+            <ParticipantPresentationCard
+              livePresentation={livePresentation}
+              onSubmitResponse={onSubmitPresentationResponse}
+            />
+          ) : null}
+
+          {livePresentation?.isActive &&
+          (!activeQuestion ||
+            (activeQuestion.type === 'attendance' &&
+              (pollStatus !== 'open' ||
+                !attendanceExpiresAt ||
+                (attendanceSecondsLeft !== null &&
+                  attendanceSecondsLeft !== undefined &&
+                  attendanceSecondsLeft <= 0)))) ? null : sessionEnded && !isArchived ? (
             /* Dedicated Session Ended Thank You Card */
             <div id="participant-session-ended-card" className="bg-white rounded-3xl border border-amber-200 p-8 sm:p-10 text-center shadow-xs space-y-4 bg-gradient-to-b from-amber-50/50 via-white to-white">
               <div className="w-16 h-16 rounded-3xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto shadow-inner ring-8 ring-amber-50">

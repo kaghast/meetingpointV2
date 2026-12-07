@@ -136,5 +136,15 @@
       "name": "Piksel Rakun",
       "avatar": "🐺"
     }
+  },
+  "presentations": [],
+  "presentationResponses": [],
+  "livePresentation": {
+    "isActive": false,
+    "presentationId": null,
+    "currentSlideIndex": 0,
+    "votingLocked": false,
+    "showResultsOnScreen": true,
+    "displayLayoutOverride": null
   }
 }
