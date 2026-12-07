@@ -1046,11 +1046,41 @@ export default function App() {
   };
 
   // Presentation Admin & Participant Handlers
+  const handleInspectGoogleSlides = useCallback(async (googleSlidesUrl: string) => {
+    if (!adminToken) return { success: false, error: 'Yönetici oturumu gerekli.' };
+    try {
+      const res = await fetch('/api/admin/presentations/inspect', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ googleSlidesUrl }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        return {
+          success: true,
+          presentationTitle: data.presentationTitle,
+          slides: data.slides || [],
+        };
+      }
+      return {
+        success: false,
+        isPrivate: Boolean(data.isPrivate),
+        error: data.error || 'Google Slides slaytları okunamadı.',
+      };
+    } catch {
+      return { success: false, error: 'Sunucu bağlantı hatası oluştu.' };
+    }
+  }, [adminToken]);
+
   const handleCreatePresentation = async (payload: {
     title: string;
     description?: string;
     googleSlidesUrl: string;
-    slideCount: number;
+    slideCount?: number;
+    slides?: PresentationSlide[];
   }): Promise<Presentation | null> => {
     if (!adminToken) return null;
     try {
@@ -1070,6 +1100,35 @@ export default function App() {
       return null;
     } catch {
       return null;
+    }
+  };
+
+  const handleSyncPresentation = async (
+    id: string,
+    googleSlidesUrl?: string
+  ): Promise<{ presentation: Presentation | null; syncedCount?: number; error?: string }> => {
+    if (!adminToken) return { presentation: null, error: 'Yönetici oturumu gerekli.' };
+    try {
+      const res = await fetch(`/api/admin/presentations/${encodeURIComponent(id)}/sync`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ googleSlidesUrl }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.presentation) {
+        await fetchAdminData();
+        await fetchSessionState();
+        return {
+          presentation: data.presentation,
+          syncedCount: data.syncedGoogleSlidesCount,
+        };
+      }
+      return { presentation: null, error: data.error || 'Google Slides slaytları eşitlenemedi.' };
+    } catch {
+      return { presentation: null, error: 'Sunucu bağlantı hatası oluştu.' };
     }
   };
 
@@ -1337,8 +1396,10 @@ export default function App() {
             presentations={presentations}
             presentationResponses={presentationResponses}
             livePresentation={livePresentationState}
+            onInspectGoogleSlides={handleInspectGoogleSlides}
             onCreatePresentation={handleCreatePresentation}
             onUpdatePresentation={handleUpdatePresentation}
+            onSyncPresentation={handleSyncPresentation}
             onDeletePresentation={handleDeletePresentation}
             onUpdateLivePresentation={handleUpdateLivePresentation}
             onResetSlideResponses={handleResetSlideResponses}

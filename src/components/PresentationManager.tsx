@@ -24,6 +24,8 @@ import {
   Radio,
   Sparkles,
   SlidersHorizontal,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import {
   Presentation,
@@ -44,15 +46,31 @@ import {
   getInteractionLabel,
 } from './SlideVisualizations';
 
+export interface InspectedGoogleSlide {
+  googleSlideNumber: number;
+  googleSlideObjectId: string;
+  title: string;
+}
+
+export interface InspectGoogleSlidesResult {
+  success: boolean;
+  presentationTitle?: string;
+  slides?: InspectedGoogleSlide[];
+  isPrivate?: boolean;
+  error?: string;
+}
+
 interface PresentationManagerProps {
   presentations: Presentation[];
   presentationResponses: PresentationSlideResponse[];
   livePresentation: LivePresentationState;
+  onInspectGoogleSlides: (googleSlidesUrl: string) => Promise<InspectGoogleSlidesResult>;
   onCreatePresentation: (payload: {
     title: string;
     description?: string;
     googleSlidesUrl: string;
-    slideCount: number;
+    slideCount?: number;
+    slides?: PresentationSlide[];
   }) => Promise<Presentation | null>;
   onUpdatePresentation: (
     id: string,
@@ -63,6 +81,10 @@ interface PresentationManagerProps {
       slides?: PresentationSlide[];
     }
   ) => Promise<Presentation | null>;
+  onSyncPresentation: (
+    id: string,
+    googleSlidesUrl?: string
+  ) => Promise<{ presentation: Presentation | null; syncedCount?: number; error?: string }>;
   onDeletePresentation: (id: string) => Promise<boolean>;
   onStartLivePresentation: (presentationId: string, slideIndex?: number) => Promise<boolean>;
   onStopLivePresentation: () => Promise<boolean>;
@@ -106,8 +128,10 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
   presentations,
   presentationResponses,
   livePresentation,
+  onInspectGoogleSlides,
   onCreatePresentation,
   onUpdatePresentation,
+  onSyncPresentation,
   onDeletePresentation,
   onStartLivePresentation,
   onStopLivePresentation,
@@ -122,6 +146,7 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
   const [selectedSlideId, setSelectedSlideId] = useState<string | null>(null);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSyncingSlides, setIsSyncingSlides] = useState(false);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [studioError, setStudioError] = useState<string | null>(null);
   const [showDeckSettings, setShowDeckSettings] = useState(false);
@@ -130,9 +155,13 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
   // Create Modal State
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
+  const [titleEditedManually, setTitleEditedManually] = useState(false);
   const [newDescription, setNewDescription] = useState('');
   const [newGoogleUrl, setNewGoogleUrl] = useState('');
-  const [newSlideCount, setNewSlideCount] = useState(5);
+  const [fallbackSlideCount, setFallbackSlideCount] = useState(5);
+  const [isInspectingUrl, setIsInspectingUrl] = useState(false);
+  const [inspectedSlides, setInspectedSlides] = useState<InspectedGoogleSlide[] | null>(null);
+  const [inspectWarning, setInspectWarning] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [createError, setCreateError] = useState('');
 
@@ -189,6 +218,55 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
     return parseGoogleSlidesInput(draftGoogleUrl);
   }, [draftGoogleUrl]);
 
+  // Automatically fetch slides from Google Slides as soon as user enters a valid URL
+  useEffect(() => {
+    if (!isCreateModalOpen) return;
+    const trimmed = newGoogleUrl.trim();
+    if (!trimmed) {
+      setInspectedSlides(null);
+      setInspectWarning(null);
+      setIsInspectingUrl(false);
+      return;
+    }
+
+    const parsed = parseGoogleSlidesInput(trimmed);
+    if (!parsed.valid) {
+      setInspectedSlides(null);
+      setInspectWarning(null);
+      setIsInspectingUrl(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsInspectingUrl(true);
+      setInspectWarning(null);
+      setCreateError('');
+      const res = await onInspectGoogleSlides(trimmed);
+      if (cancelled) return;
+      setIsInspectingUrl(false);
+
+      if (res.success && res.slides && res.slides.length > 0) {
+        setInspectedSlides(res.slides);
+        setInspectWarning(null);
+        if (!titleEditedManually && res.presentationTitle) {
+          setNewTitle(res.presentationTitle);
+        }
+      } else {
+        setInspectedSlides(null);
+        setInspectWarning(
+          res.error ||
+            'Slaytlar otomatik okunamadı. Google Slides paylaşım iznini kontrol edin veya aşağıdan manuel slayt sayısı girin.'
+        );
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCreateModalOpen, newGoogleUrl, onInspectGoogleSlides, titleEditedManually]);
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError('');
@@ -197,29 +275,81 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
       setCreateError(parsed.error || 'Geçerli bir Google Slides bağlantısı girin.');
       return;
     }
-    if (!newTitle.trim()) {
-      setCreateError('Lütfen sunum başlığını girin.');
-      return;
-    }
 
     setIsCreating(true);
+    const preparedSlides: PresentationSlide[] | undefined =
+      inspectedSlides && inspectedSlides.length > 0
+        ? inspectedSlides.map((s, idx) => ({
+            id: `slide-${Date.now()}-${idx + 1}`,
+            kind: 'google_slide' as const,
+            title: s.title,
+            googleSlideNumber: s.googleSlideNumber,
+            googleSlideObjectId: s.googleSlideObjectId,
+            interaction: null,
+          }))
+        : undefined;
+
     const created = await onCreatePresentation({
       title: newTitle.trim(),
       description: newDescription.trim(),
       googleSlidesUrl: newGoogleUrl.trim(),
-      slideCount: Math.max(1, Math.min(50, Number(newSlideCount) || 5)),
+      slides: preparedSlides,
+      slideCount: preparedSlides
+        ? undefined
+        : inspectWarning
+        ? Math.max(1, Math.min(100, Number(fallbackSlideCount) || 5))
+        : undefined,
     });
     setIsCreating(false);
 
     if (created) {
       setIsCreateModalOpen(false);
       setNewTitle('');
+      setTitleEditedManually(false);
       setNewDescription('');
       setNewGoogleUrl('');
-      setNewSlideCount(5);
+      setInspectedSlides(null);
+      setInspectWarning(null);
+      setFallbackSlideCount(5);
       openStudio(created);
     } else {
-      setCreateError('Sunum oluşturulamadı. Bağlantıyı kontrol edip tekrar deneyin.');
+      setCreateError(
+        'Sunum oluşturulamadı. Google Slides paylaşım ayarının "Bağlantıya sahip olan herkes görüntüleyebilir" olduğundan emin olun.'
+      );
+    }
+  };
+
+  const handleSyncFromGoogleSlides = async () => {
+    if (!editingPresentationId || isSyncingSlides) return;
+    setStudioError(null);
+    const parsed = parseGoogleSlidesInput(draftGoogleUrl);
+    if (!parsed.valid) {
+      setStudioError(parsed.error || 'Geçerli bir Google Slides bağlantısı girin.');
+      return;
+    }
+
+    setIsSyncingSlides(true);
+    // Save current unsaved interaction changes before syncing so nothing is lost
+    if (hasUnsavedChanges) {
+      await onUpdatePresentation(editingPresentationId, {
+        title: draftTitle.trim() || 'Sunum',
+        description: draftDescription.trim(),
+        googleSlidesUrl: draftGoogleUrl.trim(),
+        slides: draftSlides,
+      });
+    }
+
+    const res = await onSyncPresentation(editingPresentationId, draftGoogleUrl.trim());
+    setIsSyncingSlides(false);
+
+    if (res.presentation) {
+      setDraftGoogleUrl(res.presentation.googleSlidesUrl);
+      setDraftSlides(JSON.parse(JSON.stringify(res.presentation.slides || [])));
+      setHasUnsavedChanges(false);
+      setSaveNotice(`${res.syncedCount || res.presentation.slides.length} Google slaytı sırasıyla eşitlendi`);
+      setTimeout(() => setSaveNotice(null), 4000);
+    } else {
+      setStudioError(res.error || 'Google Slides slaytları eşitlenemedi.');
     }
   };
 
@@ -430,6 +560,17 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={isSyncingSlides}
+              onClick={handleSyncFromGoogleSlides}
+              className="px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 disabled:opacity-50 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              title="Google Slides'taki güncel slayt sırasını çek (mevcut interaktif sorular korunur)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${isSyncingSlides ? 'animate-spin' : ''}`} />
+              <span>{isSyncingSlides ? 'Eşitleniyor...' : "Google Slides'tan Eşitle"}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setShowDeckSettings((prev) => !prev)}
               className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 showDeckSettings
@@ -492,16 +633,27 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
               <label className="block text-xs font-bold text-slate-700 mb-1.5">
                 Google Slides Bağlantısı veya Iframe Kodu
               </label>
-              <input
-                type="text"
-                value={draftGoogleUrl}
-                onChange={(e) => {
-                  setDraftGoogleUrl(e.target.value);
-                  setHasUnsavedChanges(true);
-                }}
-                placeholder="https://docs.google.com/presentation/d/.../edit"
-                className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={draftGoogleUrl}
+                  onChange={(e) => {
+                    setDraftGoogleUrl(e.target.value);
+                    setHasUnsavedChanges(true);
+                  }}
+                  placeholder="https://docs.google.com/presentation/d/.../edit"
+                  className="flex-1 px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={isSyncingSlides || !parsedDraftUrl?.valid}
+                  onClick={handleSyncFromGoogleSlides}
+                  className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSlides ? 'animate-spin' : ''}`} />
+                  <span>Slaytları Çek</span>
+                </button>
+              </div>
               {parsedDraftUrl && (
                 <p
                   className={`text-[11px] mt-1 font-medium ${
@@ -1454,20 +1606,7 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
             )}
 
             <form onSubmit={handleCreateSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Sunum Başlığı
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newTitle}
-                  onChange={(e) => setNewTitle(e.target.value)}
-                  placeholder="Örn: 2026 Ürün Stratejisi Sunumu"
-                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
-                />
-              </div>
-
+              {/* STEP 1: Google Slides URL first so slides auto-populate immediately */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   Google Slides Bağlantısı (URL veya Embed Kodu)
@@ -1475,70 +1614,111 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
                 <input
                   type="text"
                   required
+                  autoFocus
                   value={newGoogleUrl}
                   onChange={(e) => setNewGoogleUrl(e.target.value)}
                   placeholder="https://docs.google.com/presentation/d/.../edit"
                   className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono"
                 />
-                {parsedNewUrl && (
-                  <div
-                    className={`mt-1.5 text-xs font-medium flex items-center gap-1.5 ${
-                      parsedNewUrl.valid ? 'text-emerald-700' : 'text-rose-600'
-                    }`}
-                  >
-                    {parsedNewUrl.valid ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          Google Slides doğrulandı ({parsedNewUrl.isPublishedUrl ? 'Web\'de Yayınlanmış' : 'Paylaşım Linki'})
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{parsedNewUrl.error}</span>
-                      </>
-                    )}
+
+                {/* Live Validation & Auto-Fetch Status */}
+                {parsedNewUrl && !parsedNewUrl.valid && (
+                  <div className="mt-1.5 text-xs font-medium text-rose-600 flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{parsedNewUrl.error}</span>
+                  </div>
+                )}
+
+                {isInspectingUrl && (
+                  <div className="mt-2 p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-800 font-semibold flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-600 shrink-0" />
+                    <span>Google Slides sunumu taranıyor ve slaytlar sırasıyla alınıyor...</span>
+                  </div>
+                )}
+
+                {!isInspectingUrl && inspectedSlides && inspectedSlides.length > 0 && (
+                  <div className="mt-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-emerald-900">
+                      <span className="flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>{inspectedSlides.length} slayt otomatik algılandı (sıralı)</span>
+                      </span>
+                      <span className="text-[11px] font-medium text-emerald-700">
+                        Slayt Sırasına aktarılacak
+                      </span>
+                    </div>
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                      {inspectedSlides.map((s) => (
+                        <div
+                          key={s.googleSlideObjectId}
+                          className="text-[11px] text-slate-700 bg-white/90 border border-emerald-100 rounded-lg px-2.5 py-1.5 flex items-center gap-2"
+                        >
+                          <span className="font-mono font-bold text-emerald-700 tabular-nums shrink-0">
+                            {String(s.googleSlideNumber).padStart(2, '0')}
+                          </span>
+                          <span className="truncate font-medium">{s.title}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {!isInspectingUrl && inspectWarning && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2.5">
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span className="leading-relaxed font-medium">{inspectWarning}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 pt-1 border-t border-amber-200/70">
+                      <label className="text-[11px] font-bold text-amber-900">
+                        Yedek Manuel Slayt Sayısı:
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={fallbackSlideCount}
+                        onChange={(e) => setFallbackSlideCount(Number(e.target.value))}
+                        className="w-20 px-2.5 py-1 text-xs bg-white border border-amber-300 rounded-lg font-mono font-bold tabular-nums text-slate-900"
+                      />
+                    </div>
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Başlangıç Slayt Sayısı
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={newSlideCount}
-                    onChange={(e) => setNewSlideCount(Number(e.target.value))}
-                    className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-mono font-bold tabular-nums"
-                  />
-                  <p className="text-[11px] text-slate-400 mt-1">
-                    Daha sonra stüdyoda slayt ekleyip çıkarabilirsiniz.
-                  </p>
-                </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Sunum Başlığı
+                </label>
+                <input
+                  type="text"
+                  value={newTitle}
+                  onChange={(e) => {
+                    setNewTitle(e.target.value);
+                    setTitleEditedManually(true);
+                  }}
+                  placeholder="Bağlantıdan otomatik alınır veya özel başlık yazın..."
+                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                />
+              </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Kısa Açıklama (Opsiyonel)
-                  </label>
-                  <input
-                    type="text"
-                    value={newDescription}
-                    onChange={(e) => setNewDescription(e.target.value)}
-                    placeholder="Toplantı notu..."
-                    className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Kısa Açıklama (Opsiyonel)
+                </label>
+                <input
+                  type="text"
+                  value={newDescription}
+                  onChange={(e) => setNewDescription(e.target.value)}
+                  placeholder="Toplantı notu..."
+                  className="w-full px-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                />
               </div>
 
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
-                <strong className="text-slate-800">Google Slides İpucu:</strong> Sunumun ekranda sorunsuz görünmesi için Google Slides'ta{' '}
+                <strong className="text-slate-800">Otomatik Slayt Çekme:</strong> Google Slides'ta{' '}
                 <em>Paylaş → Bağlantıya sahip olan herkes (Görüntüleyen)</em> veya{' '}
-                <em>Dosya → Paylaş → Web'de yayınla</em> ayarını aktif edin.
+                <em>Dosya → Paylaş → Web'de yayınla</em> açık olduğunda tüm slaytlarınız sırasıyla otomatik yüklenir.
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2">
@@ -1551,10 +1731,14 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isCreating}
+                  disabled={isCreating || isInspectingUrl || !parsedNewUrl?.valid}
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
                 >
-                  {isCreating ? 'Ekleniyor...' : 'Sunumu Ekle ve Düzenle'}
+                  {isCreating
+                    ? 'Slaytlar Yükleniyor...'
+                    : inspectedSlides?.length
+                    ? `${inspectedSlides.length} Slaytı Ekle ve Düzenle`
+                    : 'Sunumu Ekle ve Düzenle'}
                 </button>
               </div>
             </form>

@@ -63,7 +63,7 @@ import { downloadCSV, generateSessionAnswersCSV } from '../utils/csv';
 import { SessionEditorModal } from './SessionEditorModal';
 import { AttendanceModal } from './AttendanceModal';
 import { SessionResultsModal } from './SessionResultsModal';
-import { PresentationManager } from './PresentationManager';
+import { PresentationManager, InspectGoogleSlidesResult } from './PresentationManager';
 import { PresentationLiveStage } from './PresentationLiveStage';
 
 interface AdminDashboardProps {
@@ -117,11 +117,13 @@ interface AdminDashboardProps {
   presentations: Presentation[];
   presentationResponses: PresentationSlideResponse[];
   livePresentation: LivePresentationState;
+  onInspectGoogleSlides: (googleSlidesUrl: string) => Promise<InspectGoogleSlidesResult>;
   onCreatePresentation: (payload: {
     title: string;
     description?: string;
     googleSlidesUrl: string;
-    slideCount: number;
+    slideCount?: number;
+    slides?: PresentationSlide[];
   }) => Promise<Presentation | null>;
   onUpdatePresentation: (
     id: string,
@@ -132,6 +134,10 @@ interface AdminDashboardProps {
       slides?: PresentationSlide[];
     }
   ) => Promise<Presentation | null>;
+  onSyncPresentation: (
+    id: string,
+    googleSlidesUrl?: string
+  ) => Promise<{ presentation: Presentation | null; syncedCount?: number; error?: string }>;
   onDeletePresentation: (id: string) => Promise<boolean>;
   onUpdateLivePresentation: (patch: Partial<LivePresentationState>) => Promise<boolean>;
   onResetSlideResponses: (presentationId: string, slideId: string) => Promise<boolean>;
@@ -186,8 +192,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   presentations = [],
   presentationResponses = [],
   livePresentation,
+  onInspectGoogleSlides,
   onCreatePresentation,
   onUpdatePresentation,
+  onSyncPresentation,
   onDeletePresentation,
   onUpdateLivePresentation,
   onResetSlideResponses,
@@ -864,8 +872,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             presentations={presentations}
             presentationResponses={presentationResponses}
             livePresentation={livePresentation}
+            onInspectGoogleSlides={onInspectGoogleSlides}
             onCreatePresentation={onCreatePresentation}
             onUpdatePresentation={onUpdatePresentation}
+            onSyncPresentation={onSyncPresentation}
             onDeletePresentation={onDeletePresentation}
             onStartLivePresentation={async (presentationId, slideIndex = 0) => {
               return await onUpdateLivePresentation({

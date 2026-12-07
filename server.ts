@@ -20,6 +20,7 @@ import {
   SlideInteractionType
 } from './src/types';
 import { parseGoogleSlidesInput, sanitizeGoogleSlideObjectId } from './src/utils/googleSlides';
+import { fetchGoogleSlidesDeckInfo, mergeSyncedGoogleSlides } from './src/utils/googleSlidesFetch';
 
 const PORT = 3000;
 const DATA_DIR = path.join(process.cwd(), 'data');
@@ -2308,13 +2309,35 @@ async function startServer() {
     });
   });
 
-  // Admin: Create new Google Slides Presentation
-  app.post('/api/admin/presentations', verifyAdminAuth, (req, res) => {
-    const { title, description, googleSlidesUrl, slideCount, slides } = req.body || {};
-
-    if (!title || typeof title !== 'string' || !title.trim()) {
-      return res.status(400).json({ error: 'Sunum başlığı zorunludur.' });
+  // Admin: Inspect Google Slides URL and auto-fetch all slides in exact order
+  app.post('/api/admin/presentations/inspect', verifyAdminAuth, async (req, res) => {
+    const { googleSlidesUrl } = req.body || {};
+    if (!googleSlidesUrl || typeof googleSlidesUrl !== 'string') {
+      return res.status(400).json({ error: 'Lütfen bir Google Slides bağlantısı girin.' });
     }
+
+    const result = await fetchGoogleSlidesDeckInfo(googleSlidesUrl);
+    if (!result.ok) {
+      return res.status(result.isPrivate ? 403 : 400).json({
+        success: false,
+        isPrivate: Boolean(result.isPrivate),
+        error: result.error || 'Google Slides slaytları okunamadı.',
+      });
+    }
+
+    res.json({
+      success: true,
+      canonicalUrl: result.canonicalUrl,
+      googleSlidesId: result.googleSlidesId,
+      isPublishedUrl: result.isPublishedUrl,
+      presentationTitle: result.presentationTitle || '',
+      slides: result.slides,
+    });
+  });
+
+  // Admin: Create new Google Slides Presentation (auto-fetches slides in exact Google Slides order)
+  app.post('/api/admin/presentations', verifyAdminAuth, async (req, res) => {
+    const { title, description, googleSlidesUrl, slideCount, slides } = req.body || {};
 
     const parsed = parseGoogleSlidesInput(googleSlidesUrl || '');
     if (!parsed.valid) {
@@ -2325,25 +2348,56 @@ async function startServer() {
     store.presentations = store.presentations || [];
 
     const nowIso = new Date().toISOString();
-    let finalSlides: PresentationSlide[];
+    let finalSlides: PresentationSlide[] = [];
+    let resolvedTitle = typeof title === 'string' ? title.trim() : '';
+    let autoFetchedCount = 0;
 
     if (Array.isArray(slides) && slides.length > 0) {
       finalSlides = sanitizePresentationSlides(slides);
+      autoFetchedCount = finalSlides.length;
     } else {
-      const count = Math.max(1, Math.min(50, Math.floor(Number(slideCount) || 5)));
-      finalSlides = Array.from({ length: count }, (_, idx) => ({
-        id: `slide-${Date.now()}-${idx + 1}`,
-        kind: 'google_slide' as const,
-        title: `Slayt ${idx + 1}`,
-        googleSlideNumber: idx + 1,
-        googleSlideObjectId: idx === 0 ? parsed.slideObjectId : undefined,
-        interaction: null,
-      }));
+      // Automatically fetch actual slides in exact order from Google Slides
+      const fetched = await fetchGoogleSlidesDeckInfo(googleSlidesUrl);
+      if (fetched.ok && fetched.slides.length > 0) {
+        if (!resolvedTitle && fetched.presentationTitle) {
+          resolvedTitle = fetched.presentationTitle;
+        }
+        finalSlides = fetched.slides.map((item, idx) => ({
+          id: `slide-${Date.now()}-${idx + 1}`,
+          kind: 'google_slide' as const,
+          title: item.title,
+          googleSlideNumber: item.googleSlideNumber,
+          googleSlideObjectId: item.googleSlideObjectId,
+          interaction: null,
+        }));
+        autoFetchedCount = finalSlides.length;
+      } else if (slideCount !== undefined && Number(slideCount) >= 1) {
+        const count = Math.max(1, Math.min(100, Math.floor(Number(slideCount) || 5)));
+        finalSlides = Array.from({ length: count }, (_, idx) => ({
+          id: `slide-${Date.now()}-${idx + 1}`,
+          kind: 'google_slide' as const,
+          title: `Slayt ${idx + 1}`,
+          googleSlideNumber: idx + 1,
+          googleSlideObjectId: idx === 0 ? parsed.slideObjectId : undefined,
+          interaction: null,
+        }));
+      } else {
+        return res.status(fetched.isPrivate ? 403 : 400).json({
+          error:
+            fetched.error ||
+            'Google Slides slaytları otomatik alınamadı. Paylaşım iznini kontrol edin.',
+          isPrivate: Boolean(fetched.isPrivate),
+        });
+      }
+    }
+
+    if (!resolvedTitle) {
+      resolvedTitle = 'Google Slides Sunumu';
     }
 
     const newPresentation: Presentation = {
       id: 'pres-' + Date.now(),
-      title: title.trim().slice(0, 160),
+      title: resolvedTitle.slice(0, 160),
       description: description ? String(description).trim().slice(0, 320) : undefined,
       googleSlidesUrl: parsed.canonicalUrl,
       googleSlidesId: parsed.googleSlidesId,
@@ -2357,7 +2411,73 @@ async function startServer() {
     saveData(store);
     broadcastSSE('presentations-updated', { presentations: store.presentations });
 
-    res.json({ success: true, presentation: newPresentation });
+    res.json({
+      success: true,
+      presentation: newPresentation,
+      autoFetchedCount,
+    });
+  });
+
+  // Admin: Re-sync slides from Google Slides (updates order & adds new slides while keeping interactions)
+  app.post('/api/admin/presentations/:id/sync', verifyAdminAuth, async (req, res) => {
+    const { id } = req.params;
+    const { googleSlidesUrl } = req.body || {};
+
+    const store = loadData();
+    store.presentations = store.presentations || [];
+    const idx = store.presentations.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Sunum bulunamadı.' });
+    }
+
+    const existing = store.presentations[idx];
+    const targetUrl =
+      googleSlidesUrl && typeof googleSlidesUrl === 'string' && googleSlidesUrl.trim()
+        ? googleSlidesUrl.trim()
+        : existing.googleSlidesUrl;
+
+    const fetched = await fetchGoogleSlidesDeckInfo(targetUrl);
+    if (!fetched.ok || fetched.slides.length === 0) {
+      return res.status(fetched.isPrivate ? 403 : 400).json({
+        success: false,
+        isPrivate: Boolean(fetched.isPrivate),
+        error: fetched.error || 'Google Slides slaytları eşitlenemedi.',
+      });
+    }
+
+    const mergedSlides = mergeSyncedGoogleSlides(existing.slides || [], fetched.slides);
+    const updatedPresentation: Presentation = {
+      ...existing,
+      googleSlidesUrl: fetched.canonicalUrl || existing.googleSlidesUrl,
+      googleSlidesId: fetched.googleSlidesId || existing.googleSlidesId,
+      isPublishedUrl:
+        fetched.isPublishedUrl !== undefined ? fetched.isPublishedUrl : existing.isPublishedUrl,
+      slides: mergedSlides,
+      updatedAt: new Date().toISOString(),
+    };
+
+    store.presentations[idx] = updatedPresentation;
+
+    if (store.livePresentation?.isActive && store.livePresentation.presentationId === id) {
+      store.livePresentation.currentSlideIndex = Math.max(
+        0,
+        Math.min(store.livePresentation.currentSlideIndex, mergedSlides.length - 1)
+      );
+    }
+
+    saveData(store);
+    broadcastSSE('presentations-updated', { presentations: store.presentations });
+    if (store.livePresentation?.isActive && store.livePresentation.presentationId === id) {
+      broadcastSSE('presentation-state-changed', {
+        livePresentation: buildLivePresentationPublicState(store),
+      });
+    }
+
+    res.json({
+      success: true,
+      presentation: updatedPresentation,
+      syncedGoogleSlidesCount: fetched.slides.length,
+    });
   });
 
   // Admin: Update presentation metadata & slides
