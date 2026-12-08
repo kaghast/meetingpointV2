@@ -564,6 +564,12 @@ async function startServer() {
 
   app.use(express.json());
 
+  // Serve MediaPipe Tasks Vision WASM runtime locally for real-time webcam background removal
+  const mediapipeWasmDir = path.join(process.cwd(), 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
+  if (fs.existsSync(mediapipeWasmDir)) {
+    app.use('/mediapipe-wasm', express.static(mediapipeWasmDir, { maxAge: '7d' }));
+  }
+
   // SSE Real-time events stream
   app.get('/api/events', (req, res) => {
     res.setHeader('Content-Type', 'text/event-stream');

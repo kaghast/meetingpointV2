@@ -19,6 +19,8 @@ import {
   SlidersHorizontal,
   Radio,
   PenTool,
+  Camera,
+  CameraOff,
 } from 'lucide-react';
 import {
   Presentation,
@@ -33,6 +35,7 @@ import {
   getInteractionLabel,
 } from './SlideVisualizations';
 import { LiveAnnotationOverlay, AnnotationElement } from './LiveAnnotationOverlay';
+import { PresenterWebcamBubble } from './PresenterWebcamBubble';
 
 interface PresentationLiveStageProps {
   presentation: Presentation;
@@ -60,6 +63,7 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
   onExitStage,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
+  const mainStageRef = useRef<HTMLElement>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [showNativeControls, setShowNativeControls] = useState(false);
@@ -67,6 +71,7 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
   const [confirmReset, setConfirmReset] = useState(false);
   const [showAnnotationToolbar, setShowAnnotationToolbar] = useState(true);
   const [isEditingAnnotationText, setIsEditingAnnotationText] = useState(false);
+  const [showWebcam, setShowWebcam] = useState(true);
 
   // Per-slide annotations (drawings, shapes, arrows, text & sticky notes) persisted per presentation
   const storageKey = `meeting_pres_annotations_${presentation.id}`;
@@ -267,6 +272,21 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
 
           <button
             type="button"
+            id="toggle-webcam-bubble-btn"
+            onClick={() => setShowWebcam((prev) => !prev)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showWebcam
+                ? 'bg-emerald-600 text-white'
+                : 'bg-white/10 hover:bg-white/15 text-slate-100'
+            }`}
+            title={showWebcam ? 'Sunucu Kamerasını Kapat' : 'Sunucu Kamerasını Aç'}
+          >
+            {showWebcam ? <Camera className="w-3.5 h-3.5" /> : <CameraOff className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">Kamera</span>
+          </button>
+
+          <button
+            type="button"
             id="toggle-annotation-toolbar-btn"
             onClick={() => setShowAnnotationToolbar((prev) => !prev)}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -324,7 +344,10 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
       </header>
 
       {/* Main Stage Area */}
-      <main className="relative flex-1 min-h-0 p-4 sm:p-6 pt-16 sm:pt-16 flex items-center justify-center overflow-hidden">
+      <main
+        ref={mainStageRef}
+        className="relative flex-1 min-h-0 p-4 sm:p-6 pt-16 sm:pt-16 flex items-center justify-center overflow-hidden"
+      >
         {!currentSlide ? (
           <div className="text-center text-slate-400 text-sm">
             Bu sunumda gösterilecek slayt bulunmuyor.
@@ -450,6 +473,14 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
             }}
             toolbarVisible={showAnnotationToolbar}
             onEditingTextChange={setIsEditingAnnotationText}
+          />
+        )}
+
+        {/* Draggable Circular Presenter Webcam with Real-time Background Removal */}
+        {showWebcam && (
+          <PresenterWebcamBubble
+            stageBoundsRef={mainStageRef}
+            onClose={() => setShowWebcam(false)}
           />
         )}
       </main>

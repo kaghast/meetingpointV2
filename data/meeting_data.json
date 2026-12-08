@@ -87,38 +87,7 @@
       "submittedAt": "2026-09-25T07:14:20.706Z"
     }
   ],
-  "feedback": [
-    {
-      "id": "fb-fa33qn7",
-      "sessionId": "sess-1790320398269",
-      "sessionCode": "SESS-TJ2Y",
-      "sessionTitle": "Canlı Toplantı Oturumu",
-      "participantId": "test-user-1",
-      "participantName": "Anonim",
-      "participantAvatar": "💬",
-      "message": "Gizli yonetici sorusu",
-      "category": "question",
-      "submittedAt": "2026-09-25T07:26:06.195Z",
-      "upvotes": 0,
-      "isRead": false,
-      "isPublic": false
-    },
-    {
-      "id": "fb-ubwohw9",
-      "sessionId": "sess-1790320398269",
-      "sessionCode": "SESS-TJ2Y",
-      "sessionTitle": "Canlı Toplantı Oturumu",
-      "participantId": "anon-q26halul",
-      "participantName": "Hızlı Ahtapot",
-      "participantAvatar": "🐯",
-      "message": "fdsfsdf",
-      "category": "question",
-      "submittedAt": "2026-09-25T07:16:48.355Z",
-      "upvotes": 1,
-      "isRead": false,
-      "isPublic": true
-    }
-  ],
+  "feedback": [],
   "participantProfiles": {
     "anon-i2qrq29g": {
       "name": "Hızlı Kedi",
