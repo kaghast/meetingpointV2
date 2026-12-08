@@ -409,7 +409,10 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
                   stats={currentStats}
                   showResults={liveState.showResultsOnScreen}
                   theme="dark"
-                  compact={currentSlide.interaction?.type === 'open_ended'}
+                  compact={
+                    currentSlide.interaction?.type === 'open_ended' ||
+                    currentSlide.interaction?.type === 'contact_form'
+                  }
                   onToggleHighlight={(responseId) =>
                     onHighlightResponse(presentation.id, responseId)
                   }

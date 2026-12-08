@@ -26,9 +26,15 @@ const QUESTION_TYPES: { id: QuestionType; label: string; description: string; ba
   },
   {
     id: 'rating_pool',
-    label: 'Derecelendirme (1-5/10)',
-    description: 'Puanlama ölçeği ve ortalama puan hesabı',
-    badge: 'Puan',
+    label: '5 Yıldız Puanlama',
+    description: '5 yıldız üzerinden (veya 1-10) değerlendirme ve ortalama puan hesabı',
+    badge: '5 Yıldız',
+  },
+  {
+    id: 'contact_form',
+    label: 'İletişim Formu',
+    description: 'Ad soyad, e-posta ve opsiyonel cep telefonu bilgilerini toplar',
+    badge: 'İletişim',
   },
   {
     id: 'short_text',
@@ -286,6 +292,9 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                     type="button"
                     onClick={() => {
                       setType(t.id);
+                      if (t.id === 'contact_form' || t.id === 'attendance') {
+                        setIsQuiz(false);
+                      }
                       if (t.id === 'true_false' && (correctAnswer === '' || typeof correctAnswer !== 'boolean')) {
                         setCorrectAnswer(true);
                       }
@@ -423,6 +432,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
           </div>
 
           {/* QUIZ ÖZELLİĞİ: DOĞRU YANIT VE PUAN ATAMA */}
+          {type !== 'contact_form' && type !== 'attendance' && (
           <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/60 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -578,6 +588,7 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* TYPE SPECIFIC: MULTIPLE CHOICE OPTIONS */}
           {type === 'multiple_choice' && (
@@ -683,6 +694,23 @@ export const QuestionEditorModal: React.FC<QuestionEditorModalProps> = ({
                   />
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* TYPE SPECIFIC: CONTACT FORM CONFIG */}
+          {type === 'contact_form' && (
+            <div className="p-4 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2">
+              <div className="font-bold text-blue-950 text-xs">
+                İletişim Formu Alanları
+              </div>
+              <ul className="text-xs text-blue-900 space-y-1 list-disc list-inside">
+                <li><strong>Ad Soyad</strong> (Zorunlu)</li>
+                <li><strong>E-posta Adresi</strong> (Zorunlu — geçerli e-posta doğrulamalı)</li>
+                <li><strong>Cep Telefonu</strong> (Opsiyonel)</li>
+              </ul>
+              <p className="text-[11px] text-blue-700 pt-1">
+                Toplanan iletişim bilgileri gizlilik nedeniyle yalnızca yönetici panelinde görünür ve CSV olarak dışa aktarılabilir.
+              </p>
             </div>
           )}
 

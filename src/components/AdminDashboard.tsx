@@ -59,12 +59,33 @@ import {
   PresentationSlideResponse,
   LivePresentationState
 } from '../types';
-import { downloadCSV, generateSessionAnswersCSV } from '../utils/csv';
+import { downloadCSV, generateSessionAnswersCSV, generateContactsCSV } from '../utils/csv';
 import { SessionEditorModal } from './SessionEditorModal';
 import { AttendanceModal } from './AttendanceModal';
 import { SessionResultsModal } from './SessionResultsModal';
 import { PresentationManager, InspectGoogleSlidesResult } from './PresentationManager';
 import { PresentationLiveStage } from './PresentationLiveStage';
+
+function formatQuestionTypeLabel(type: QuestionType): string {
+  switch (type) {
+    case 'multiple_choice':
+      return 'Çoktan Seçmeli';
+    case 'true_false':
+      return 'Doğru / Yanlış';
+    case 'rating_pool':
+      return '5 Yıldız Puanlama';
+    case 'contact_form':
+      return 'İletişim Formu';
+    case 'short_text':
+      return 'Kısa Metin';
+    case 'long_text':
+      return 'Uzun Metin';
+    case 'attendance':
+      return 'Yoklama';
+    default:
+      return type;
+  }
+}
 
 interface AdminDashboardProps {
   adminToken: string;
@@ -1543,7 +1564,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded-lg font-bold bg-slate-100 text-slate-700">
-                    Tip: {currentActiveQ.type}
+                    Tip: {formatQuestionTypeLabel(currentActiveQ.type)}
                   </span>
                   {currentActiveQ.category && (
                     <span className="px-2.5 py-1 rounded-lg font-bold bg-purple-50 text-purple-700 border border-purple-200">
@@ -1612,6 +1633,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
                     )}
+
+                    {currentActiveQ.type === 'rating_pool' && currentSummary.ratingDistribution && (
+                      <div className="flex flex-col sm:flex-row items-center gap-4 p-3 bg-white rounded-xl border border-slate-200">
+                        <div className="text-center sm:text-left shrink-0">
+                          <span className="text-[11px] text-slate-500 font-semibold block">Ortalama Puan</span>
+                          <span className="text-2xl font-mono font-black text-slate-900 tabular-nums">
+                            {currentSummary.ratingAverage || 0}
+                            <span className="text-xs font-semibold text-slate-400"> / {currentActiveQ.ratingMax || 5}</span>
+                          </span>
+                        </div>
+                        <div className="flex-1 w-full space-y-1.5">
+                          {Object.entries(currentSummary.ratingDistribution)
+                            .sort(([a], [b]) => Number(b) - Number(a))
+                            .map(([star, count]) => {
+                              const pct = currentSummary.totalVotes > 0 ? Math.round((count / currentSummary.totalVotes) * 100) : 0;
+                              return (
+                                <div key={star} className="flex items-center gap-2 text-xs">
+                                  <span className="w-8 font-mono font-bold text-slate-700 flex items-center gap-0.5 shrink-0">
+                                    <span>{star}</span>
+                                    <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                                  </span>
+                                  <div className="flex-1 bg-slate-200 rounded-full h-2 overflow-hidden">
+                                    <div className="bg-amber-400 h-2 rounded-full" style={{ width: `${pct}%` }} />
+                                  </div>
+                                  <span className="w-14 text-right font-mono font-bold text-slate-500 tabular-nums shrink-0">
+                                    {count} (%{pct})
+                                  </span>
+                                </div>
+                              );
+                            })}
+                        </div>
+                      </div>
+                    )}
+
+                    {currentActiveQ.type === 'contact_form' && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-slate-600 font-semibold">
+                            Toplanan İletişim Kaydı: <strong className="font-mono text-slate-900">{currentSummary.contactEntries?.length || 0}</strong>
+                          </span>
+                          {(currentSummary.contactEntries?.length || 0) > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadCSV(
+                                  `iletisim-formu-${sessionCode || 'oturum'}.csv`,
+                                  generateContactsCSV(currentSummary.contactEntries || [])
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>CSV İndir</span>
+                            </button>
+                          )}
+                        </div>
+                        {currentSummary.contactEntries && currentSummary.contactEntries.length > 0 && (
+                          <div className="max-h-48 overflow-y-auto bg-white rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
+                            {currentSummary.contactEntries.map((entry) => (
+                              <div key={entry.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                                <span className="font-bold text-slate-900">{entry.fullName}</span>
+                                <div className="flex items-center gap-3 font-mono text-[11px] text-slate-600">
+                                  <span>{entry.email}</span>
+                                  {entry.phone && <span>{entry.phone}</span>}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -1667,7 +1759,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <option value="quiz">🎯 Sadece Quiz Soruları</option>
                 <option value="multiple_choice">Çoktan Seçmeli</option>
                 <option value="true_false">Doğru / Yanlış</option>
-                <option value="rating_pool">Derecelendirme</option>
+                <option value="rating_pool">5 Yıldız Puanlama</option>
+                <option value="contact_form">İletişim Formu</option>
                 <option value="short_text">Kısa Metin</option>
                 <option value="long_text">Uzun Metin</option>
               </select>
@@ -1708,7 +1801,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
-                            {q.type}
+                            {formatQuestionTypeLabel(q.type)}
                           </span>
                           {q.category && (
                             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200">

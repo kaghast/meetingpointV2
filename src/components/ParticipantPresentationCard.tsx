@@ -10,8 +10,13 @@ import {
   MessageSquareQuote,
   AlertCircle,
   Monitor,
+  Star,
+  Contact,
+  User,
+  Mail,
+  Phone,
 } from 'lucide-react';
-import { LivePresentationPublicState } from '../types';
+import { LivePresentationPublicState, ContactFormValue } from '../types';
 import { getInteractionLabel } from './SlideVisualizations';
 
 interface ParticipantPresentationCardProps {
@@ -19,7 +24,7 @@ interface ParticipantPresentationCardProps {
   onSubmitResponse: (
     presentationId: string,
     slideId: string,
-    value: string | string[]
+    value: string | string[] | number | ContactFormValue
   ) => Promise<{ success: boolean; error?: string }>;
 }
 
@@ -43,6 +48,15 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
   // Open ended state
   const [openText, setOpenText] = useState('');
 
+  // 5-star rating state
+  const [selectedStar, setSelectedStar] = useState<number>(0);
+  const [hoverStar, setHoverStar] = useState<number>(0);
+
+  // Contact form state
+  const [contactFullName, setContactFullName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
+
   // Submission feedback
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -55,6 +69,11 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
     setSelectedChoice('');
     setSelectedMulti([]);
     setOpenText('');
+    setSelectedStar(0);
+    setHoverStar(0);
+    setContactFullName('');
+    setContactEmail('');
+    setContactPhone('');
     setErrorMsg('');
     setJustSubmittedNotice(false);
   }, [currentSlide?.id, currentSlide?.interaction?.type, currentSlide?.interaction?.maxEntries]);
@@ -78,7 +97,7 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
     if (!currentSlide || !interaction || livePresentation.votingLocked || isSubmitting) return;
     setErrorMsg('');
 
-    let value: string | string[] | null = null;
+    let value: string | string[] | number | ContactFormValue | null = null;
     if (interaction.type === 'word_cloud') {
       const cleaned = words.map((w) => w.trim()).filter(Boolean);
       if (cleaned.length === 0) {
@@ -100,6 +119,33 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
         }
         value = selectedChoice;
       }
+    } else if (interaction.type === 'rating') {
+      if (selectedStar < 1 || selectedStar > 5) {
+        setErrorMsg('Lütfen 1 ile 5 arasında bir yıldız seçin.');
+        return;
+      }
+      value = selectedStar;
+    } else if (interaction.type === 'contact_form') {
+      const cleanName = contactFullName.trim();
+      const cleanEmail = contactEmail.trim();
+      const cleanPhone = contactPhone.trim();
+      if (cleanName.length < 2) {
+        setErrorMsg('Lütfen Ad Soyad alanını doldurun.');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        setErrorMsg('Lütfen geçerli bir e-posta adresi girin.');
+        return;
+      }
+      if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 7) {
+        setErrorMsg('Cep telefonu en az 7 rakam içermeli veya boş bırakılmalıdır.');
+        return;
+      }
+      value = {
+        fullName: cleanName,
+        email: cleanEmail,
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+      };
     } else if (interaction.type === 'open_ended') {
       if (!openText.trim()) {
         setErrorMsg('Lütfen yanıtınızı yazın.');
@@ -108,7 +154,7 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
       value = openText.trim();
     }
 
-    if (!value) return;
+    if (value === null) return;
 
     setIsSubmitting(true);
     const res = await onSubmitResponse(livePresentation.presentationId, currentSlide.id, value);
@@ -132,6 +178,10 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
       ? BarChart3
       : interaction?.type === 'open_ended'
       ? MessageSquareQuote
+      : interaction?.type === 'rating'
+      ? Star
+      : interaction?.type === 'contact_form'
+      ? Contact
       : Monitor;
 
   const canSubmitAgain =
@@ -244,7 +294,15 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
                   Gönderdiğiniz yanıt:{' '}
                   <strong className="font-bold">
                     {myResponses
-                      .map((r) => (Array.isArray(r.value) ? r.value.join(', ') : String(r.value)))
+                      .map((r) => {
+                        if (Array.isArray(r.value)) return r.value.join(', ');
+                        if (r.type === 'rating') return `${r.value} / 5 Yıldız`;
+                        if (r.value && typeof r.value === 'object') {
+                          const c = r.value as ContactFormValue;
+                          return [c.fullName, c.email, c.phone].filter(Boolean).join(' · ');
+                        }
+                        return String(r.value);
+                      })
                       .join(' · ')}
                   </strong>
                 </p>
@@ -326,6 +384,116 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
                   </div>
                 )}
 
+                {/* 5-STAR RATING INPUT */}
+                {interaction.type === 'rating' && (
+                  <div className="space-y-3 py-2">
+                    <div
+                      className="flex items-center justify-center gap-2 sm:gap-3"
+                      onMouseLeave={() => setHoverStar(0)}
+                    >
+                      {[1, 2, 3, 4, 5].map((starVal) => {
+                        const activeStar = (hoverStar || selectedStar) >= starVal;
+                        return (
+                          <button
+                            key={starVal}
+                            type="button"
+                            aria-label={`${starVal} Yıldız`}
+                            onMouseEnter={() => setHoverStar(starVal)}
+                            onClick={() => setSelectedStar(starVal)}
+                            className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border flex items-center justify-center transition-transform active:scale-95 cursor-pointer ${
+                              activeStar
+                                ? 'bg-amber-50 border-amber-300'
+                                : 'bg-slate-50 border-slate-200 hover:border-amber-200'
+                            }`}
+                          >
+                            <Star
+                              className={`w-7 h-7 sm:w-8 sm:h-8 transition-colors ${
+                                activeStar
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-slate-300'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="text-center">
+                      <span className="text-xs font-mono font-bold tabular-nums text-slate-700">
+                        {selectedStar > 0 ? `${selectedStar} / 5 Yıldız seçildi` : 'Puan vermek için yıldızlara dokunun'}
+                      </span>
+                    </div>
+
+                    {interaction.ratingLabels && (
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 font-medium px-1">
+                        <span>1 · {interaction.ratingLabels.min}</span>
+                        <span>5 · {interaction.ratingLabels.max}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* CONTACT FORM INPUTS */}
+                {interaction.type === 'contact_form' && (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Ad Soyad <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          required
+                          autoComplete="name"
+                          maxLength={120}
+                          value={contactFullName}
+                          onChange={(e) => setContactFullName(e.target.value)}
+                          placeholder="Adınız ve Soyadınız"
+                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        E-posta Adresi <span className="text-rose-500">*</span>
+                      </label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="email"
+                          required
+                          autoComplete="email"
+                          maxLength={160}
+                          value={contactEmail}
+                          onChange={(e) => setContactEmail(e.target.value)}
+                          placeholder="ornek@alanadi.com"
+                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Cep Telefonu <span className="text-slate-400 font-normal">(Opsiyonel)</span>
+                      </label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          autoComplete="tel"
+                          maxLength={32}
+                          value={contactPhone}
+                          onChange={(e) => setContactPhone(e.target.value)}
+                          placeholder="05XX XXX XX XX"
+                          className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl text-slate-900 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* OPEN ENDED TEXTAREA */}
                 {interaction.type === 'open_ended' && (
                   <div>
@@ -347,7 +515,10 @@ export const ParticipantPresentationCard: React.FC<ParticipantPresentationCardPr
                 <button
                   id="participant-submit-presentation-response-btn"
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={
+                    isSubmitting ||
+                    (interaction.type === 'rating' && selectedStar === 0)
+                  }
                   className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Send className="w-4 h-4" />

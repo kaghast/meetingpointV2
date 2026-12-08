@@ -26,6 +26,8 @@ import {
   SlidersHorizontal,
   RefreshCw,
   Loader2,
+  Star,
+  Contact,
 } from 'lucide-react';
 import {
   Presentation,
@@ -112,6 +114,23 @@ function createDefaultInteraction(
       subtitle: '',
       options: ['Seçenek A', 'Seçenek B', 'Seçenek C'],
       allowMultiple: false,
+      displayLayout: defaultLayout,
+    };
+  }
+  if (type === 'rating') {
+    return {
+      type,
+      question: 'Bu bölümü 5 yıldız üzerinden nasıl değerlendirirsiniz?',
+      subtitle: 'Yıldızlara dokunarak puanınızı verin.',
+      ratingLabels: { min: 'Geliştirilmeli', max: 'Mükemmel' },
+      displayLayout: defaultLayout,
+    };
+  }
+  if (type === 'contact_form') {
+    return {
+      type,
+      question: 'İletişim Bilgilerinizi Paylaşın',
+      subtitle: 'Sunum materyalleri ve takip iletişimi için bilgilerinizi bırakabilirsiniz.',
       displayLayout: defaultLayout,
     };
   }
@@ -915,7 +934,7 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
                 <span>
                   {selectedSlide?.interaction
                     ? `Katılımcılar bu slayta geldiğinizde telefonlarından anında yanıt verebilir.`
-                    : `Bu slayta sağ panelden Kelime Bulutu, Çoktan Seçmeli veya Açık Uçlu soru bağlayabilirsiniz.`}
+                    : `Bu slayta sağ panelden Kelime Bulutu, Çoktan Seçmeli, Açık Uçlu, 5 Yıldız Puanlama veya İletişim Formu bağlayabilirsiniz.`}
                 </span>
                 {selectedSlideStats && (
                   <span className="font-mono font-bold text-slate-700 tabular-nums shrink-0 ml-2">
@@ -1045,6 +1064,18 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
                           label: 'Açık Uçlu',
                           desc: 'Canlı görüş kartları',
                           Icon: MessageSquareQuote,
+                        },
+                        {
+                          type: 'rating' as SlideInteractionType,
+                          label: '5 Yıldız Puanlama',
+                          desc: '5 yıldız ortalama',
+                          Icon: Star,
+                        },
+                        {
+                          type: 'contact_form' as SlideInteractionType,
+                          label: 'İletişim Formu',
+                          desc: 'Ad, e-posta, tel',
+                          Icon: Contact,
                         },
                       ] as const
                     ).map(({ type, label, desc, Icon }) => {
@@ -1273,6 +1304,94 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
                       </label>
                     )}
 
+                    {/* 5-Star Rating Config */}
+                    {selectedSlide.interaction.type === 'rating' && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800">5 Yıldız Ölçeği Etiketleri</span>
+                          <span className="inline-flex items-center gap-0.5 text-amber-500">
+                            {[1, 2, 3, 4, 5].map((s) => (
+                              <Star key={s} className="w-3 h-3 fill-amber-400 text-amber-400" />
+                            ))}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              1 Yıldız Etiketi
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedSlide.interaction.ratingLabels?.min || 'Geliştirilmeli'}
+                              onChange={(e) =>
+                                updateSlide(selectedSlide.id, (s) => ({
+                                  ...s,
+                                  interaction: s.interaction
+                                    ? {
+                                        ...s.interaction,
+                                        ratingLabels: {
+                                          min: e.target.value,
+                                          max: s.interaction.ratingLabels?.max || 'Mükemmel',
+                                        },
+                                      }
+                                    : null,
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                              5 Yıldız Etiketi
+                            </label>
+                            <input
+                              type="text"
+                              value={selectedSlide.interaction.ratingLabels?.max || 'Mükemmel'}
+                              onChange={(e) =>
+                                updateSlide(selectedSlide.id, (s) => ({
+                                  ...s,
+                                  interaction: s.interaction
+                                    ? {
+                                        ...s.interaction,
+                                        ratingLabels: {
+                                          min: s.interaction.ratingLabels?.min || 'Geliştirilmeli',
+                                          max: e.target.value,
+                                        },
+                                      }
+                                    : null,
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Contact Form Info */}
+                    {selectedSlide.interaction.type === 'contact_form' && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-xs">
+                        <div className="font-bold text-slate-800">Toplanacak İletişim Alanları</div>
+                        <div className="text-[11px] text-slate-600 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span>Ad Soyad</span>
+                            <span className="font-semibold text-blue-700">Zorunlu</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>E-posta Adresi</span>
+                            <span className="font-semibold text-blue-700">Zorunlu</span>
+                          </div>
+                          <div className="flex items-center justify-between">
+                            <span>Cep Telefonu</span>
+                            <span className="text-slate-500">Opsiyonel</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-500 pt-1 border-t border-slate-200/70">
+                          Canlı ekranda e-posta ve telefonlar gizlilik için maskelenir; verileri CSV olarak indirebilirsiniz.
+                        </p>
+                      </div>
+                    )}
+
                     {/* Stage Layout Selector for Google Slides with Interaction */}
                     {selectedSlide.kind === 'google_slide' && (
                       <div className="space-y-1.5">
@@ -1454,6 +1573,8 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
             const wcCount = pres.slides.filter((s) => s.interaction?.type === 'word_cloud').length;
             const mcCount = pres.slides.filter((s) => s.interaction?.type === 'multiple_choice').length;
             const oeCount = pres.slides.filter((s) => s.interaction?.type === 'open_ended').length;
+            const ratingCount = pres.slides.filter((s) => s.interaction?.type === 'rating').length;
+            const contactCount = pres.slides.filter((s) => s.interaction?.type === 'contact_form').length;
             const totalResponses = presentationResponses.filter(
               (r) => r.presentationId === pres.id
             ).length;
@@ -1465,6 +1586,8 @@ export const PresentationManager: React.FC<PresentationManagerProps> = ({
               wcCount > 0 ? `${wcCount} Kelime Bulutu` : null,
               mcCount > 0 ? `${mcCount} Çoktan Seçmeli` : null,
               oeCount > 0 ? `${oeCount} Açık Uçlu` : null,
+              ratingCount > 0 ? `${ratingCount} Puanlama` : null,
+              contactCount > 0 ? `${contactCount} İletişim Formu` : null,
             ].filter(Boolean);
 
             return (

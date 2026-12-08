@@ -1,22 +1,32 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Cloud,
   BarChart3,
   MessageSquareQuote,
+  Eye,
   EyeOff,
   Sparkles,
   Pin,
   Trash2,
   Users,
   X,
+  Star,
+  Contact,
+  Mail,
+  Phone,
+  Download,
+  UserCheck,
 } from 'lucide-react';
 import {
   PresentationSlide,
   PresentationSlideResponse,
   PresentationSlideStats,
   WordCloudItem,
+  ContactFormValue,
+  ContactSubmissionEntry,
 } from '../types';
+import { downloadCSV, generateContactsCSV } from '../utils/csv';
 
 const WORD_PALETTE_LIGHT = [
   '#2563EB', // blue-600
@@ -107,6 +117,36 @@ export function computeClientSlideStats(
       }
     }
     stats.choiceDistribution = dist;
+  } else if (slide.interaction.type === 'rating') {
+    const dist: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let sum = 0;
+    let validCount = 0;
+    for (const resp of slideResponses) {
+      const num = Math.round(Number(resp.value));
+      if (!isNaN(num) && num >= 1 && num <= 5) {
+        dist[num] = (dist[num] || 0) + 1;
+        sum += num;
+        validCount++;
+      }
+    }
+    stats.ratingDistribution = dist;
+    stats.ratingAverage = validCount > 0 ? Number((sum / validCount).toFixed(1)) : 0;
+  } else if (slide.interaction.type === 'contact_form') {
+    stats.contactEntries = [...slideResponses]
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .map((r) => {
+        const val =
+          r.value && typeof r.value === 'object' && !Array.isArray(r.value)
+            ? (r.value as ContactFormValue)
+            : { fullName: String(r.value || ''), email: '' };
+        return {
+          id: r.id,
+          fullName: val.fullName || 'İsimsiz',
+          email: val.email || '',
+          phone: val.phone,
+          submittedAt: r.submittedAt,
+        };
+      });
   } else if (slide.interaction.type === 'open_ended') {
     stats.openEndedEntries = [...slideResponses]
       .sort((a, b) => {
@@ -564,6 +604,323 @@ export const OpenEndedVisualization: React.FC<OpenEndedProps> = ({
   );
 };
 
+interface StarRatingProps {
+  average: number;
+  distribution: Record<number, number>;
+  totalResponses: number;
+  labels?: { min: string; max: string };
+  theme?: 'light' | 'dark';
+  compact?: boolean;
+}
+
+export const StarRatingVisualization: React.FC<StarRatingProps> = ({
+  average,
+  distribution,
+  totalResponses,
+  labels,
+  theme = 'light',
+  compact = false,
+}) => {
+  const starTiers = [5, 4, 3, 2, 1];
+  const isDark = theme === 'dark';
+
+  return (
+    <div className="w-full space-y-5">
+      {/* Average Score Hero */}
+      <div
+        className={`rounded-2xl border ${compact ? 'p-4' : 'p-6 sm:p-7'} flex flex-col sm:flex-row items-center justify-between gap-4 ${
+          isDark
+            ? 'bg-white/[0.04] border-white/10'
+            : 'bg-amber-50/50 border-amber-200/80'
+        }`}
+      >
+        <div className="text-center sm:text-left">
+          <p className={`text-xs font-semibold ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            Ortalama Değerlendirme
+          </p>
+          <div className="flex items-baseline justify-center sm:justify-start gap-1.5 mt-1">
+            <span
+              className={`font-mono font-extrabold tabular-nums leading-none ${
+                compact ? 'text-3xl' : 'text-5xl sm:text-6xl'
+              } ${isDark ? 'text-white' : 'text-slate-900'}`}
+            >
+              {totalResponses > 0 ? average.toFixed(1) : '0.0'}
+            </span>
+            <span className={`font-mono font-bold ${compact ? 'text-sm' : 'text-lg'} ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              / 5
+            </span>
+          </div>
+          <p className={`text-xs font-mono tabular-nums mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+            {totalResponses} oy
+          </p>
+        </div>
+
+        {/* Proportional 5-Star Display */}
+        <div className="flex flex-col items-center sm:items-end gap-2">
+          <div className="flex items-center gap-1.5">
+            {[1, 2, 3, 4, 5].map((starIndex) => {
+              const fillRatio = Math.max(0, Math.min(1, average - (starIndex - 1)));
+              const iconSize = compact ? 'w-6 h-6' : 'w-8 h-8 sm:w-9 sm:h-9';
+              return (
+                <div key={starIndex} className={`relative ${iconSize}`}>
+                  <Star
+                    className={`${iconSize} ${isDark ? 'text-slate-700' : 'text-slate-200'}`}
+                  />
+                  {fillRatio > 0 && (
+                    <div
+                      className="absolute inset-0 overflow-hidden"
+                      style={{ width: `${Math.round(fillRatio * 100)}%` }}
+                    >
+                      <Star className={`${iconSize} fill-amber-400 text-amber-400`} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {labels && (labels.min || labels.max) && (
+            <div className={`text-[11px] font-medium flex items-center gap-2 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              <span>1: {labels.min}</span>
+              <span aria-hidden="true">·</span>
+              <span>5: {labels.max}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* 5-to-1 Star Distribution Bars */}
+      <div className="space-y-2.5">
+        {starTiers.map((star) => {
+          const count = distribution?.[star] || 0;
+          const pct = totalResponses > 0 ? Math.round((count / totalResponses) * 100) : 0;
+          return (
+            <div key={star} className="flex items-center gap-3">
+              <div className="w-12 flex items-center justify-end gap-1 shrink-0">
+                <span className={`font-mono font-bold tabular-nums ${compact ? 'text-xs' : 'text-sm'} ${isDark ? 'text-slate-200' : 'text-slate-800'}`}>
+                  {star}
+                </span>
+                <Star className={`${compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} fill-amber-400 text-amber-400`} />
+              </div>
+
+              <div className={`flex-1 ${compact ? 'h-2.5' : 'h-3.5'} rounded-lg overflow-hidden ${isDark ? 'bg-white/10' : 'bg-slate-100'}`}>
+                <motion.div
+                  initial={{ width: 0 }}
+                  animate={{ width: `${pct}%` }}
+                  transition={{ type: 'spring', stiffness: 180, damping: 24 }}
+                  className="h-full rounded-lg bg-amber-400"
+                />
+              </div>
+
+              <div className={`w-20 text-right font-mono font-bold tabular-nums shrink-0 ${compact ? 'text-[11px]' : 'text-xs'} ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                {count} <span className="opacity-65 font-medium">(%{pct})</span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {totalResponses === 0 && (
+        <p className={`text-center text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+          Katılımcılar 1-5 arası yıldız verdikçe ortalama puan ve dağılım burada canlı güncellenecektir.
+        </p>
+      )}
+    </div>
+  );
+};
+
+function maskContactEmail(email: string): string {
+  const parts = String(email || '').split('@');
+  if (parts.length !== 2) return '***';
+  const [local, domain] = parts;
+  const visible = local.length <= 2 ? local.charAt(0) + '*' : local.slice(0, 2) + '***';
+  return `${visible}@${domain}`;
+}
+
+function maskContactPhone(phone?: string): string | undefined {
+  if (!phone) return undefined;
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 4) return '***';
+  return `*** *** ${digits.slice(-4)}`;
+}
+
+interface ContactFormVizProps {
+  entries: ContactSubmissionEntry[];
+  slideTitle?: string;
+  theme?: 'light' | 'dark';
+  compact?: boolean;
+  onDeleteResponse?: (responseId: string) => void;
+}
+
+export const ContactFormVisualization: React.FC<ContactFormVizProps> = ({
+  entries,
+  slideTitle = 'iletisim-bilgileri',
+  theme = 'light',
+  compact = false,
+  onDeleteResponse,
+}) => {
+  const [revealDetails, setRevealDetails] = useState(false);
+  const isDark = theme === 'dark';
+
+  const handleExport = () => {
+    if (!entries || entries.length === 0) return;
+    const slug = slideTitle
+      .toLocaleLowerCase('tr-TR')
+      .replace(/[^a-z0-9ğüşıöç]+/gi, '-')
+      .replace(/^-|-$/g, '') || 'iletisim';
+    downloadCSV(`${slug}-iletisim-${Date.now()}.csv`, generateContactsCSV(entries));
+  };
+
+  if (!entries || entries.length === 0) {
+    return (
+      <div
+        className={`flex flex-col items-center justify-center text-center py-10 px-6 ${
+          isDark ? 'text-slate-400' : 'text-slate-500'
+        }`}
+      >
+        <Contact className={`w-10 h-10 mb-3 ${isDark ? 'text-slate-600' : 'text-slate-300'}`} />
+        <p className={`font-bold ${compact ? 'text-sm' : 'text-base'} ${isDark ? 'text-slate-200' : 'text-slate-700'}`}>
+          İletişim Formu Yanıtları Bekleniyor
+        </p>
+        <p className="text-xs mt-1 max-w-xs">
+          Katılımcılar ad soyad, e-posta ve opsiyonel cep telefonu bilgilerini gönderdikçe kayıtlar burada toplanacaktır.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full space-y-4">
+      {/* Summary & Privacy Action Strip */}
+      <div
+        className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3 ${
+          isDark
+            ? 'bg-white/[0.04] border-white/10'
+            : 'bg-slate-50 border-slate-200'
+        }`}
+      >
+        <div className="flex items-center gap-3">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              isDark ? 'bg-blue-500/20 text-blue-300' : 'bg-blue-50 text-blue-600'
+            }`}
+          >
+            <UserCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <p className={`font-mono font-extrabold tabular-nums ${compact ? 'text-lg' : 'text-2xl'} leading-none ${isDark ? 'text-white' : 'text-slate-900'}`}>
+              {entries.length}
+            </p>
+            <p className={`text-xs mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+              İletişim formu kaydedildi
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRevealDetails((prev) => !prev)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isDark
+                ? 'bg-white/10 hover:bg-white/15 border-white/15 text-slate-100'
+                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+            }`}
+            title="E-posta ve telefon numaralarını ekranda göster veya gizle"
+          >
+            {revealDetails ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+            <span>{revealDetails ? 'Bilgileri Gizle' : 'Detayları Göster'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleExport}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Toplanan iletişim bilgilerini CSV olarak indir"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV İndir</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Submissions List */}
+      <div
+        className={`space-y-2 overflow-y-auto pr-1 ${
+          compact ? 'max-h-52' : 'max-h-[46vh]'
+        }`}
+      >
+        <AnimatePresence initial={false}>
+          {entries.map((entry) => {
+            const shownEmail = revealDetails ? entry.email : maskContactEmail(entry.email);
+            const shownPhone = entry.phone
+              ? revealDetails
+                ? entry.phone
+                : maskContactPhone(entry.phone)
+              : null;
+
+            return (
+              <motion.div
+                key={entry.id}
+                layout
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+                  isDark
+                    ? 'bg-white/[0.05] border-white/10 text-slate-100'
+                    : 'bg-white border-slate-200 text-slate-800'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span className={`font-bold truncate ${compact ? 'text-xs' : 'text-sm'} ${isDark ? 'text-white' : 'text-slate-900'}`}>
+                      {entry.fullName}
+                    </span>
+                    <span className={`text-[11px] font-mono tabular-nums shrink-0 ${isDark ? 'text-slate-400' : 'text-slate-400'}`}>
+                      {new Date(entry.submittedAt).toLocaleTimeString('tr-TR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                  </div>
+
+                  <div className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs ${isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+                    <span className="inline-flex items-center gap-1 truncate">
+                      <Mail className="w-3 h-3 opacity-70 shrink-0" />
+                      <span className="font-mono text-[11px] truncate">{shownEmail}</span>
+                    </span>
+                    {shownPhone && (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        <Phone className="w-3 h-3 opacity-70 shrink-0" />
+                        <span className="font-mono text-[11px] tabular-nums">{shownPhone}</span>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {onDeleteResponse && (
+                  <button
+                    type="button"
+                    onClick={() => onDeleteResponse(entry.id)}
+                    title="Kaydı sil"
+                    className={`p-1.5 rounded-lg transition-colors shrink-0 cursor-pointer ${
+                      isDark
+                        ? 'text-slate-400 hover:text-rose-400 hover:bg-rose-500/15'
+                        : 'text-slate-400 hover:text-rose-600 hover:bg-rose-50'
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
+    </div>
+  );
+};
+
 interface SlideVisualizationRouterProps {
   slide: PresentationSlide;
   stats: PresentationSlideStats | null;
@@ -605,7 +962,7 @@ export const SlideVisualizationRouter: React.FC<SlideVisualizationRouterProps> =
           Sonuçlar Geçici Olarak Gizlendi
         </h4>
         <p className={`text-xs mt-1 max-w-xs ${theme === 'dark' ? 'text-slate-400' : 'text-slate-500'}`}>
-          Katılımcılar oy vermeye devam edebilir. Hazır olduğunuzda alt bardan sonuçları açabilirsiniz.
+          Katılımcılar yanıt göndermeye devam edebilir. Hazır olduğunuzda alt bardan sonuçları açabilirsiniz.
         </p>
         {stats && (
           <div className={`mt-4 inline-flex items-center gap-1.5 text-xs font-mono font-bold tabular-nums ${theme === 'dark' ? 'text-blue-400' : 'text-blue-600'}`}>
@@ -639,6 +996,31 @@ export const SlideVisualizationRouter: React.FC<SlideVisualizationRouterProps> =
     );
   }
 
+  if (slide.interaction.type === 'rating') {
+    return (
+      <StarRatingVisualization
+        average={stats?.ratingAverage || 0}
+        distribution={stats?.ratingDistribution || { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }}
+        totalResponses={stats?.totalResponses || 0}
+        labels={slide.interaction.ratingLabels}
+        theme={theme}
+        compact={compact}
+      />
+    );
+  }
+
+  if (slide.interaction.type === 'contact_form') {
+    return (
+      <ContactFormVisualization
+        entries={stats?.contactEntries || []}
+        slideTitle={slide.title}
+        theme={theme}
+        compact={compact}
+        onDeleteResponse={onDeleteResponse}
+      />
+    );
+  }
+
   return (
     <OpenEndedVisualization
       entries={stats?.openEndedEntries || []}
@@ -654,6 +1036,8 @@ export function getInteractionLabel(type?: string | null): string {
   if (type === 'word_cloud') return 'Kelime Bulutu';
   if (type === 'multiple_choice') return 'Çoktan Seçmeli';
   if (type === 'open_ended') return 'Açık Uçlu';
+  if (type === 'rating') return '5 Yıldız Puanlama';
+  if (type === 'contact_form') return 'İletişim Formu';
   return 'Sadece Slayt';
 }
 
@@ -661,5 +1045,7 @@ export function getInteractionIcon(type?: string | null) {
   if (type === 'word_cloud') return Cloud;
   if (type === 'multiple_choice') return BarChart3;
   if (type === 'open_ended') return MessageSquareQuote;
+  if (type === 'rating') return Star;
+  if (type === 'contact_form') return Contact;
   return Sparkles;
 }

@@ -4,7 +4,14 @@ export type QuestionType =
   | 'multiple_choice' 
   | 'true_false' 
   | 'rating_pool'
+  | 'contact_form'
   | 'attendance';
+
+export interface ContactFormValue {
+  fullName: string;
+  email: string;
+  phone?: string;
+}
 
 export interface AttendanceLocation {
   latitude: number | null;
@@ -70,7 +77,7 @@ export interface Answer {
   participantName?: string; // Fun anonymous nickname e.g. "Kozmik Panda"
   participantAvatar?: string; // Fun emoji e.g. "🐼"
   type: QuestionType;
-  value: string | string[] | number | boolean;
+  value: string | string[] | number | boolean | ContactFormValue;
   submittedAt: string;
   isCorrect?: boolean;
   pointsEarned?: number;
@@ -128,7 +135,12 @@ export interface MeetingSession {
   updatedAt: string;
 }
 
-export type SlideInteractionType = 'word_cloud' | 'multiple_choice' | 'open_ended';
+export type SlideInteractionType =
+  | 'word_cloud'
+  | 'multiple_choice'
+  | 'open_ended'
+  | 'rating'
+  | 'contact_form';
 
 export type SlideDisplayLayout = 'split' | 'full_results' | 'slide_only';
 
@@ -139,6 +151,7 @@ export interface SlideInteractionConfig {
   options?: string[]; // multiple_choice options
   allowMultiple?: boolean; // multiple_choice or open_ended allow multiple
   maxEntries?: number; // word_cloud max entries per participant (default 3)
+  ratingLabels?: { min: string; max: string }; // 5-star rating endpoint labels
   displayLayout?: SlideDisplayLayout; // default 'split' for google_slide, 'full_results' for interactive
 }
 
@@ -171,7 +184,7 @@ export interface PresentationSlideResponse {
   participantName?: string;
   participantAvatar?: string;
   type: SlideInteractionType;
-  value: string | string[];
+  value: string | string[] | number | ContactFormValue;
   submittedAt: string;
   highlighted?: boolean;
 }
@@ -181,6 +194,14 @@ export interface WordCloudItem {
   count: number;
 }
 
+export interface ContactSubmissionEntry {
+  id: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  submittedAt: string;
+}
+
 export interface PresentationSlideStats {
   slideId: string;
   type: SlideInteractionType;
@@ -188,6 +209,9 @@ export interface PresentationSlideStats {
   uniqueParticipants: number;
   wordCloud?: WordCloudItem[];
   choiceDistribution?: Record<string, number>;
+  ratingAverage?: number;
+  ratingDistribution?: Record<number, number>;
+  contactEntries?: ContactSubmissionEntry[];
   openEndedEntries?: {
     id: string;
     text: string;
@@ -257,6 +281,7 @@ export interface QuestionResultsSummary {
   ratingAverage?: number;
   ratingDistribution?: Record<number, number>;
   attendanceRecordsCount?: number;
+  contactEntries?: ContactSubmissionEntry[];
   textAnswers?: { 
     id: string; 
     text: string; 

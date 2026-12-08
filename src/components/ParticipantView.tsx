@@ -19,7 +19,10 @@ import {
   Calendar,
   AlertTriangle,
   Eye,
-  EyeOff
+  EyeOff,
+  User,
+  Mail,
+  Phone,
 } from 'lucide-react';
 import {
   Question,
@@ -29,6 +32,7 @@ import {
   ParticipantProfile,
   AttendanceRecord,
   LivePresentationPublicState,
+  ContactFormValue,
 } from '../types';
 import { AttendanceForm } from './AttendanceForm';
 import { ParticipantPresentationCard } from './ParticipantPresentationCard';
@@ -61,7 +65,7 @@ interface ParticipantViewProps {
   onSubmitPresentationResponse?: (
     presentationId: string,
     slideId: string,
-    value: string | string[]
+    value: string | string[] | number | ContactFormValue
   ) => Promise<{ success: boolean; error?: string }>;
 }
 
@@ -98,6 +102,10 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
   const [selectedMultiChoices, setSelectedMultiChoices] = useState<string[]>([]);
   const [selectedBoolean, setSelectedBoolean] = useState<boolean | null>(null);
   const [selectedRating, setSelectedRating] = useState<number | null>(null);
+  const [hoverRating, setHoverRating] = useState<number>(0);
+  const [contactFullName, setContactFullName] = useState('');
+  const [contactEmail, setContactEmail] = useState('');
+  const [contactPhone, setContactPhone] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
 
@@ -125,6 +133,11 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
         setSelectedBoolean(Boolean(participantAnswer.value));
       } else if (activeQuestion.type === 'rating_pool') {
         setSelectedRating(Number(participantAnswer.value) || null);
+      } else if (activeQuestion.type === 'contact_form' && participantAnswer.value && typeof participantAnswer.value === 'object' && !Array.isArray(participantAnswer.value)) {
+        const c = participantAnswer.value as ContactFormValue;
+        setContactFullName(c.fullName || '');
+        setContactEmail(c.email || '');
+        setContactPhone(c.phone || '');
       }
     } else {
       setTextInput('');
@@ -132,6 +145,10 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
       setSelectedMultiChoices([]);
       setSelectedBoolean(null);
       setSelectedRating(null);
+      setHoverRating(0);
+      setContactFullName('');
+      setContactEmail('');
+      setContactPhone('');
       setSubmitError('');
     }
   }, [activeQuestion?.id, participantAnswer]);
@@ -167,6 +184,27 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
     } else if (activeQuestion.type === 'rating_pool') {
       if (selectedRating === null) return;
       val = selectedRating;
+    } else if (activeQuestion.type === 'contact_form') {
+      const cleanName = contactFullName.trim();
+      const cleanEmail = contactEmail.trim();
+      const cleanPhone = contactPhone.trim();
+      if (cleanName.length < 2) {
+        setSubmitError('Lütfen Ad Soyad alanını doldurun.');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        setSubmitError('Lütfen geçerli bir e-posta adresi girin.');
+        return;
+      }
+      if (cleanPhone && cleanPhone.replace(/\D/g, '').length < 7) {
+        setSubmitError('Cep telefonu en az 7 rakam içermeli veya boş bırakılmalıdır.');
+        return;
+      }
+      val = {
+        fullName: cleanName,
+        email: cleanEmail,
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+      } as ContactFormValue;
     }
 
     setIsSubmitting(true);
@@ -571,36 +609,137 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                       </div>
                     )}
 
-                    {/* TYPE 3: RATING POOL */}
+                    {/* TYPE 3: RATING POOL (5-Star Interactive or 1-10 Scale) */}
                     {activeQuestion.type === 'rating_pool' && (
                       <div className="space-y-4 py-2">
-                        <div className="flex items-center justify-between gap-1">
-                          {Array.from({ length: activeQuestion.ratingMax || 5 }, (_, i) => i + 1).map((val) => {
-                            const isSelected = selectedRating === val;
-                            return (
-                              <button
-                                key={val}
-                                type="button"
-                                disabled={pollStatus !== 'open'}
-                                onClick={() => setSelectedRating(val)}
-                                className={`flex-1 aspect-square max-w-[54px] rounded-2xl border font-extrabold text-sm sm:text-base flex flex-col items-center justify-center transition-all ${
-                                  isSelected
-                                    ? 'bg-blue-600 text-white border-blue-600 shadow-md scale-105'
-                                    : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50'
-                                } ${pollStatus !== 'open' ? 'opacity-60 cursor-not-allowed' : ''}`}
-                              >
-                                <span>{val}</span>
-                                <Star className={`w-3 h-3 mt-0.5 ${isSelected ? 'fill-white text-white' : 'text-slate-300'}`} />
-                              </button>
-                            );
-                          })}
-                        </div>
+                        {(activeQuestion.ratingMax || 5) === 5 ? (
+                          <div className="space-y-3">
+                            <div
+                              className="flex items-center justify-center gap-2 sm:gap-3"
+                              onMouseLeave={() => setHoverRating(0)}
+                            >
+                              {[1, 2, 3, 4, 5].map((val) => {
+                                const isLit = (hoverRating || selectedRating || 0) >= val;
+                                return (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    aria-label={`${val} Yıldız`}
+                                    disabled={pollStatus !== 'open'}
+                                    onMouseEnter={() => setHoverRating(val)}
+                                    onClick={() => setSelectedRating(val)}
+                                    className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border flex items-center justify-center transition-transform active:scale-95 ${
+                                      isLit
+                                        ? 'bg-amber-50 border-amber-300'
+                                        : 'bg-white border-slate-200 hover:border-amber-200'
+                                    } ${pollStatus !== 'open' ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                  >
+                                    <Star
+                                      className={`w-7 h-7 sm:w-8 sm:h-8 transition-colors ${
+                                        isLit ? 'fill-amber-400 text-amber-400' : 'text-slate-300'
+                                      }`}
+                                    />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-center text-xs font-mono font-bold tabular-nums text-slate-600">
+                              {selectedRating ? `${selectedRating} / 5 Yıldız seçildi` : 'Değerlendirmek için yıldızlara dokunun'}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-between gap-1">
+                            {Array.from({ length: activeQuestion.ratingMax || 5 }, (_, i) => i + 1).map((val) => {
+                              const isSelected = selectedRating === val;
+                              return (
+                                <button
+                                  key={val}
+                                  type="button"
+                                  disabled={pollStatus !== 'open'}
+                                  onClick={() => setSelectedRating(val)}
+                                  className={`flex-1 aspect-square max-w-[54px] rounded-2xl border font-extrabold text-sm sm:text-base flex flex-col items-center justify-center transition-all ${
+                                    isSelected
+                                      ? 'bg-blue-600 text-white border-blue-600 shadow-md scale-105'
+                                      : 'bg-white border-slate-200 text-slate-700 hover:border-blue-300 hover:bg-blue-50/50'
+                                  } ${pollStatus !== 'open' ? 'opacity-60 cursor-not-allowed' : ''}`}
+                                >
+                                  <span>{val}</span>
+                                  <Star className={`w-3 h-3 mt-0.5 ${isSelected ? 'fill-white text-white' : 'text-slate-300'}`} />
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         {activeQuestion.ratingLabels && (
                           <div className="flex justify-between text-xs text-slate-500 font-medium px-1">
                             <span>{activeQuestion.ratingLabels.min}</span>
                             <span>{activeQuestion.ratingLabels.max}</span>
                           </div>
                         )}
+                      </div>
+                    )}
+
+                    {/* TYPE: CONTACT FORM */}
+                    {activeQuestion.type === 'contact_form' && (
+                      <div className="space-y-3">
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            Ad Soyad <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              required
+                              autoComplete="name"
+                              disabled={pollStatus !== 'open'}
+                              maxLength={120}
+                              value={contactFullName}
+                              onChange={(e) => setContactFullName(e.target.value)}
+                              placeholder="Adınız ve Soyadınız"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            E-posta Adresi <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="email"
+                              required
+                              autoComplete="email"
+                              disabled={pollStatus !== 'open'}
+                              maxLength={160}
+                              value={contactEmail}
+                              onChange={(e) => setContactEmail(e.target.value)}
+                              placeholder="ornek@alanadi.com"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            Cep Telefonu <span className="text-slate-400 font-normal">(Opsiyonel)</span>
+                          </label>
+                          <div className="relative">
+                            <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="tel"
+                              autoComplete="tel"
+                              disabled={pollStatus !== 'open'}
+                              maxLength={32}
+                              value={contactPhone}
+                              onChange={(e) => setContactPhone(e.target.value)}
+                              placeholder="05XX XXX XX XX"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2.5 text-sm bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-500 font-medium"
+                            />
+                          </div>
+                        </div>
                       </div>
                     )}
 
@@ -635,7 +774,8 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                         (activeQuestion.type === 'multiple_choice' &&
                           (activeQuestion.allowMultiple ? selectedMultiChoices.length === 0 : !selectedChoice)) ||
                         (activeQuestion.type === 'true_false' && selectedBoolean === null) ||
-                        (activeQuestion.type === 'rating_pool' && selectedRating === null)
+                        (activeQuestion.type === 'rating_pool' && selectedRating === null) ||
+                        (activeQuestion.type === 'contact_form' && (!contactFullName.trim() || !contactEmail.trim()))
                       }
                       className="w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold text-sm shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
@@ -662,7 +802,23 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                             <span className="font-bold">
                               {Array.isArray(participantAnswer?.value)
                                 ? participantAnswer?.value.join(', ')
-                                : String(participantAnswer?.value === true ? 'Doğru (True)' : participantAnswer?.value === false ? 'Yanlış (False)' : participantAnswer?.value)}
+                                : participantAnswer?.value && typeof participantAnswer.value === 'object'
+                                ? [
+                                    (participantAnswer.value as ContactFormValue).fullName,
+                                    (participantAnswer.value as ContactFormValue).email,
+                                    (participantAnswer.value as ContactFormValue).phone,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                : participantAnswer?.type === 'rating_pool'
+                                ? `${participantAnswer.value} / ${activeQuestion.ratingMax || 5} Yıldız`
+                                : String(
+                                    participantAnswer?.value === true
+                                      ? 'Doğru (True)'
+                                      : participantAnswer?.value === false
+                                      ? 'Yanlış (False)'
+                                      : participantAnswer?.value
+                                  )}
                             </span>
                           </div>
                         </div>
@@ -835,6 +991,12 @@ export const ParticipantView: React.FC<ParticipantViewProps> = ({
                             Henüz iletilen metin yanıtı bulunmuyor.
                           </div>
                         )}
+                      </div>
+                    )}
+                    {/* Results for Contact Form (privacy-safe) */}
+                    {activeQuestion.type === 'contact_form' && (
+                      <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600">
+                        Toplam <strong className="font-mono text-slate-900">{results.totalVotes}</strong> iletişim formu kaydedildi. Kişisel iletişim bilgileri gizlilik gereği yalnızca oturum yöneticisine görünür.
                       </div>
                     )}
                   </div>

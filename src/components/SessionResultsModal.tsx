@@ -27,9 +27,10 @@ import {
   Answer, 
   AttendanceRecord, 
   QuestionResultsSummary, 
-  QuestionType 
+  QuestionType,
+  ContactFormValue
 } from '../types';
-import { downloadCSV, generateSessionAnswersCSV } from '../utils/csv';
+import { downloadCSV, generateSessionAnswersCSV, generateContactsCSV } from '../utils/csv';
 
 interface SessionResultsModalProps {
   isOpen: boolean;
@@ -49,7 +50,9 @@ const formatQuestionType = (type: QuestionType, isQuiz?: boolean): string => {
     case 'true_false':
       return 'Doğru / Yanlış';
     case 'rating_pool':
-      return 'Derecelendirme';
+      return '5 Yıldız Puanlama';
+    case 'contact_form':
+      return 'İletişim Formu';
     case 'short_text':
       return 'Kısa Metin';
     case 'long_text':
@@ -164,6 +167,23 @@ export const SessionResultsModal: React.FC<SessionResultsModalProps> = ({
           participantName: a.participantName,
           participantAvatar: a.participantAvatar,
         }));
+      } else if (q.type === 'contact_form') {
+        summary.contactEntries = qAns
+          .slice()
+          .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+          .map((a) => {
+            const val =
+              a.value && typeof a.value === 'object' && !Array.isArray(a.value)
+                ? (a.value as ContactFormValue)
+                : { fullName: String(a.value || ''), email: '' };
+            return {
+              id: a.id,
+              fullName: val.fullName || 'İsimsiz',
+              email: val.email || '',
+              phone: val.phone,
+              submittedAt: a.submittedAt,
+            };
+          });
       } else if (q.type === 'attendance') {
         summary.attendanceRecordsCount = sessionAttendance.length > 0 ? sessionAttendance.length : qAns.length;
       }
@@ -330,7 +350,8 @@ export const SessionResultsModal: React.FC<SessionResultsModalProps> = ({
               <option value="quiz">🎯 Quiz Soruları</option>
               <option value="multiple_choice">Çoktan Seçmeli</option>
               <option value="true_false">Doğru / Yanlış</option>
-              <option value="rating_pool">Derecelendirme</option>
+              <option value="rating_pool">5 Yıldız Puanlama</option>
+              <option value="contact_form">İletişim Formu</option>
               <option value="short_text">Kısa Metin</option>
               <option value="long_text">Açık Uçlu Metin</option>
               <option value="attendance">Yoklama</option>
@@ -743,6 +764,64 @@ export const SessionResultsModal: React.FC<SessionResultsModalProps> = ({
                                   </p>
                                 </div>
                               ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* 4B. CONTACT FORM ENTRIES TABLE */}
+                        {q.type === 'contact_form' && summary?.contactEntries && (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-bold text-slate-700">
+                                Toplanan İletişim Bilgileri ({summary.contactEntries.length})
+                              </span>
+                              {summary.contactEntries.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadCSV(
+                                      `iletisim_${session.code}_${q.id}.csv`,
+                                      generateContactsCSV(summary.contactEntries || [])
+                                    )
+                                  }
+                                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>İletişim Listesini CSV İndir</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                              <table className="w-full text-left text-xs text-slate-700">
+                                <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200">
+                                  <tr>
+                                    <th className="py-2.5 px-3">#</th>
+                                    <th className="py-2.5 px-3">Ad Soyad</th>
+                                    <th className="py-2.5 px-3">E-posta</th>
+                                    <th className="py-2.5 px-3">Cep Telefonu</th>
+                                    <th className="py-2.5 px-3">Saat</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 bg-white">
+                                  {summary.contactEntries.map((entry, idx) => (
+                                    <tr key={entry.id || idx} className="hover:bg-slate-50/80">
+                                      <td className="py-2.5 px-3 font-mono text-slate-400 tabular-nums">{idx + 1}</td>
+                                      <td className="py-2.5 px-3 font-bold text-slate-900">{entry.fullName}</td>
+                                      <td className="py-2.5 px-3 font-mono text-blue-700">{entry.email}</td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-600 tabular-nums">
+                                        {entry.phone || <span className="text-slate-400">—</span>}
+                                      </td>
+                                      <td className="py-2.5 px-3 font-mono text-slate-500 tabular-nums">
+                                        {new Date(entry.submittedAt).toLocaleTimeString('tr-TR', {
+                                          hour: '2-digit',
+                                          minute: '2-digit',
+                                        })}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
                             </div>
                           </div>
                         )}

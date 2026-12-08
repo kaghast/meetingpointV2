@@ -21,7 +21,8 @@ import {
   PresentationSlide,
   PresentationSlideResponse,
   LivePresentationState,
-  LivePresentationPublicState
+  LivePresentationPublicState,
+  ContactFormValue
 } from './types';
 import { getStoredParticipantProfile, saveParticipantProfile } from './utils/anonymous';
 
@@ -1292,7 +1293,7 @@ export default function App() {
   const handleSubmitPresentationResponse = async (
     presentationId: string,
     slideId: string,
-    value: string | string[]
+    value: string | string[] | number | ContactFormValue
   ): Promise<{ success: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/participant/presentation-response', {

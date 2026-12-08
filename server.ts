@@ -17,7 +17,8 @@ import {
   PresentationSlideStats,
   LivePresentationState,
   LivePresentationPublicState,
-  SlideInteractionType
+  SlideInteractionType,
+  ContactFormValue
 } from './src/types';
 import { parseGoogleSlidesInput, sanitizeGoogleSlideObjectId } from './src/utils/googleSlides';
 import { fetchGoogleSlidesDeckInfo, mergeSyncedGoogleSlides } from './src/utils/googleSlidesFetch';
@@ -182,9 +183,61 @@ function getActiveSession(store: MeetingStoreData): MeetingSession | null {
   return active;
 }
 
+function validateContactFormInput(raw: any): { ok: true; value: ContactFormValue } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'Lütfen ad soyad ve e-posta bilgilerinizi eksiksiz girin.' };
+  }
+  const fullName = String(raw.fullName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+  const email = String(raw.email || '').trim().slice(0, 160);
+  const rawPhone = raw.phone !== undefined && raw.phone !== null ? String(raw.phone).trim().slice(0, 32) : '';
+
+  if (fullName.length < 2) {
+    return { ok: false, error: 'Lütfen geçerli bir Ad Soyad girin.' };
+  }
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  if (!email || !emailRegex.test(email)) {
+    return { ok: false, error: 'Lütfen geçerli bir e-posta adresi girin.' };
+  }
+
+  let phone: string | undefined = undefined;
+  if (rawPhone) {
+    const cleanedPhone = rawPhone.replace(/[^\d+\-\s()]/g, '').trim();
+    const digitsOnly = cleanedPhone.replace(/\D/g, '');
+    if (digitsOnly.length < 7 || digitsOnly.length > 15) {
+      return { ok: false, error: 'Cep telefonu numarası geçerli görünmüyor (en az 7 rakam girin veya boş bırakın).' };
+    }
+    phone = cleanedPhone;
+  }
+
+  return {
+    ok: true,
+    value: {
+      fullName,
+      email,
+      ...(phone ? { phone } : {}),
+    },
+  };
+}
+
+function maskEmail(email: string): string {
+  const parts = String(email || '').split('@');
+  if (parts.length !== 2) return '***';
+  const [local, domain] = parts;
+  const visibleLocal = local.length <= 2 ? local.charAt(0) + '*' : local.slice(0, 2) + '***';
+  return `${visibleLocal}@${domain}`;
+}
+
+function maskPhone(phone?: string): string | undefined {
+  if (!phone) return undefined;
+  const digits = phone.replace(/\D/g, '');
+  if (digits.length < 4) return '***';
+  return `*** *** ${digits.slice(-4)}`;
+}
+
 function computePresentationSlideStats(
   slide: PresentationSlide,
-  responses: PresentationSlideResponse[]
+  responses: PresentationSlideResponse[],
+  includePrivateContacts = false
 ): PresentationSlideStats | null {
   if (!slide.interaction) return null;
   const slideResponses = responses.filter((r) => r.slideId === slide.id);
@@ -235,6 +288,36 @@ function computePresentationSlideStats(
       }
     });
     stats.choiceDistribution = dist;
+  } else if (slide.interaction.type === 'rating') {
+    const dist: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let sum = 0;
+    let validCount = 0;
+    slideResponses.forEach((resp) => {
+      const num = Math.round(Number(resp.value));
+      if (!isNaN(num) && num >= 1 && num <= 5) {
+        dist[num] = (dist[num] || 0) + 1;
+        sum += num;
+        validCount++;
+      }
+    });
+    stats.ratingDistribution = dist;
+    stats.ratingAverage = validCount > 0 ? Number((sum / validCount).toFixed(1)) : 0;
+  } else if (slide.interaction.type === 'contact_form') {
+    stats.contactEntries = slideResponses
+      .slice()
+      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+      .map((r) => {
+        const val = (r.value && typeof r.value === 'object' && !Array.isArray(r.value))
+          ? (r.value as ContactFormValue)
+          : { fullName: String(r.value || ''), email: '' };
+        return {
+          id: r.id,
+          fullName: val.fullName || 'İsimsiz',
+          email: includePrivateContacts ? (val.email || '') : maskEmail(val.email || ''),
+          phone: includePrivateContacts ? val.phone : maskPhone(val.phone),
+          submittedAt: r.submittedAt,
+        };
+      });
   } else if (slide.interaction.type === 'open_ended') {
     stats.openEndedEntries = slideResponses
       .slice()
@@ -291,7 +374,13 @@ function buildLivePresentationPublicState(
 
 function sanitizePresentationSlides(rawSlides: any[]): PresentationSlide[] {
   if (!Array.isArray(rawSlides)) return [];
-  const validTypes: SlideInteractionType[] = ['word_cloud', 'multiple_choice', 'open_ended'];
+  const validTypes: SlideInteractionType[] = [
+    'word_cloud',
+    'multiple_choice',
+    'open_ended',
+    'rating',
+    'contact_form',
+  ];
   return rawSlides.slice(0, 100).map((s, idx) => {
     const kind = s?.kind === 'interactive' ? 'interactive' : 'google_slide';
     const slideNumber = Number(s?.googleSlideNumber);
@@ -317,9 +406,16 @@ function sanitizePresentationSlides(rawSlides: any[]): PresentationSlide[] {
         ? 'split'
         : 'full_results';
       const maxEntriesNum = Number(s.interaction.maxEntries);
+      const rawRatingLabels = s.interaction.ratingLabels;
       interaction = {
         type: iType,
-        question: String(s.interaction.question || '').trim().slice(0, 220) || 'Düşüncelerinizi paylaşın',
+        question:
+          String(s.interaction.question || '').trim().slice(0, 220) ||
+          (iType === 'rating'
+            ? 'Bu oturumu 5 yıldız üzerinden nasıl değerlendirirsiniz?'
+            : iType === 'contact_form'
+            ? 'İletişim Bilgilerinizi Paylaşın'
+            : 'Düşüncelerinizi paylaşın'),
         subtitle: s.interaction.subtitle ? String(s.interaction.subtitle).trim().slice(0, 240) : undefined,
         options: iType === 'multiple_choice'
           ? (rawOptions.length >= 2 ? rawOptions : ['Seçenek 1', 'Seçenek 2', 'Seçenek 3'])
@@ -327,6 +423,12 @@ function sanitizePresentationSlides(rawSlides: any[]): PresentationSlide[] {
         allowMultiple: Boolean(s.interaction.allowMultiple),
         maxEntries: iType === 'word_cloud'
           ? (!isNaN(maxEntriesNum) ? Math.max(1, Math.min(5, Math.floor(maxEntriesNum))) : 3)
+          : undefined,
+        ratingLabels: iType === 'rating'
+          ? {
+              min: String(rawRatingLabels?.min || 'Geliştirilmeli').trim().slice(0, 40) || 'Geliştirilmeli',
+              max: String(rawRatingLabels?.max || 'Mükemmel').trim().slice(0, 40) || 'Mükemmel',
+            }
           : undefined,
         displayLayout,
       };
@@ -409,7 +511,8 @@ function computeQuestionResults(
   question: Question, 
   answers: Answer[], 
   sessionId?: string,
-  attendanceRecords?: AttendanceRecord[]
+  attendanceRecords?: AttendanceRecord[],
+  includePrivateContacts = false
 ): QuestionResultsSummary {
   const qAnswers = answers.filter((a) => a.questionId === question.id && (!sessionId || a.sessionId === sessionId));
   const totalVotes = qAnswers.length;
@@ -469,6 +572,24 @@ function computeQuestionResults(
       participantName: a.participantName,
       participantAvatar: a.participantAvatar,
     }));
+  } else if (question.type === 'contact_form') {
+    if (includePrivateContacts) {
+      summary.contactEntries = qAnswers
+        .slice()
+        .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime())
+        .map((a) => {
+          const val = (a.value && typeof a.value === 'object' && !Array.isArray(a.value))
+            ? (a.value as ContactFormValue)
+            : { fullName: String(a.value || ''), email: '' };
+          return {
+            id: a.id,
+            fullName: val.fullName || 'İsimsiz',
+            email: val.email || '',
+            phone: val.phone,
+            submittedAt: a.submittedAt,
+          };
+        });
+    }
   } else if (question.type === 'attendance') {
     const attList = (attendanceRecords || []).filter(
       (r) => !sessionId || r.sessionId === sessionId
@@ -840,7 +961,23 @@ async function startServer() {
       avatar: participantAvatar || '👤',
     };
 
-    const { isCorrect, pointsEarned } = evaluateAnswer(question, value);
+    let normalizedAnswerValue: any = value;
+    if (question.type === 'contact_form') {
+      const checked = validateContactFormInput(value);
+      if (!checked.ok) {
+        return res.status(400).json({ error: checked.error });
+      }
+      normalizedAnswerValue = checked.value;
+    } else if (question.type === 'rating_pool') {
+      const maxRating = question.ratingMax || 5;
+      const numRating = Math.round(Number(value));
+      if (isNaN(numRating) || numRating < 1 || numRating > maxRating) {
+        return res.status(400).json({ error: `Lütfen 1 ile ${maxRating} arasında bir puan seçin.` });
+      }
+      normalizedAnswerValue = numRating;
+    }
+
+    const { isCorrect, pointsEarned } = evaluateAnswer(question, normalizedAnswerValue);
 
     const nowIso = new Date().toISOString();
     const newAnswer: Answer = {
@@ -851,7 +988,7 @@ async function startServer() {
       participantName: profile.name,
       participantAvatar: profile.avatar,
       type: question.type,
-      value,
+      value: normalizedAnswerValue,
       submittedAt: nowIso,
       isCorrect,
       pointsEarned,
@@ -1128,7 +1265,7 @@ async function startServer() {
 
     const summaries: Record<string, QuestionResultsSummary> = {};
     store.questions.forEach((q) => {
-      summaries[q.id] = computeQuestionResults(q, store.answers, activeSession?.id, store.attendanceRecords);
+      summaries[q.id] = computeQuestionResults(q, store.answers, activeSession?.id, store.attendanceRecords, true);
     });
 
     const leaderboard = activeSession ? computeLeaderboard(store, activeSession.id) : [];
@@ -1144,7 +1281,7 @@ async function startServer() {
     store.sessions.forEach((s) => {
       sessionResults[s.id] = {};
       store.questions.forEach((q) => {
-        sessionResults[s.id][q.id] = computeQuestionResults(q, store.answers, s.id, store.attendanceRecords);
+        sessionResults[s.id][q.id] = computeQuestionResults(q, store.answers, s.id, store.attendanceRecords, true);
       });
     });
 
@@ -1212,7 +1349,7 @@ async function startServer() {
 
     const summaries: Record<string, QuestionResultsSummary> = {};
     sessionQuestions.forEach((q) => {
-      summaries[q.id] = computeQuestionResults(q, store.answers, sessionId, store.attendanceRecords);
+      summaries[q.id] = computeQuestionResults(q, store.answers, sessionId, store.attendanceRecords, true);
     });
 
     const uniqueParticipantIds = new Set([
@@ -1858,7 +1995,7 @@ async function startServer() {
       return res.status(400).json({ error: 'Title and type are required.' });
     }
 
-    const validTypes = ['short_text', 'long_text', 'multiple_choice', 'true_false', 'rating_pool', 'attendance'];
+    const validTypes = ['short_text', 'long_text', 'multiple_choice', 'true_false', 'rating_pool', 'contact_form', 'attendance'];
     if (!validTypes.includes(type)) {
       return res.status(400).json({ error: 'Invalid question type.' });
     }
@@ -2208,7 +2345,7 @@ async function startServer() {
     );
 
     const interaction = slide.interaction;
-    let normalizedValue: string | string[];
+    let normalizedValue: string | string[] | number | ContactFormValue;
 
     if (interaction.type === 'word_cloud') {
       const maxEntries = interaction.maxEntries || 3;
@@ -2243,6 +2380,24 @@ async function startServer() {
         }
         normalizedValue = strVal;
       }
+    } else if (interaction.type === 'rating') {
+      if (existingForParticipant.length > 0) {
+        return res.status(400).json({ error: 'Bu değerlendirme için yıldız puanınızı zaten verdiniz.' });
+      }
+      const ratingNum = Math.round(Number(value));
+      if (isNaN(ratingNum) || ratingNum < 1 || ratingNum > 5) {
+        return res.status(400).json({ error: 'Lütfen 1 ile 5 arasında bir yıldız seçin.' });
+      }
+      normalizedValue = ratingNum;
+    } else if (interaction.type === 'contact_form') {
+      if (existingForParticipant.length > 0) {
+        return res.status(400).json({ error: 'İletişim bilgilerinizi bu slayt için zaten gönderdiniz.' });
+      }
+      const checked = validateContactFormInput(value);
+      if (!checked.ok) {
+        return res.status(400).json({ error: checked.error });
+      }
+      normalizedValue = checked.value;
     } else {
       // open_ended
       if (!interaction.allowMultiple && existingForParticipant.length > 0) {
@@ -2281,14 +2436,28 @@ async function startServer() {
 
     const updatedStats = computePresentationSlideStats(
       slide,
-      store.presentationResponses.filter((r) => r.presentationId === presentationId)
+      store.presentationResponses.filter((r) => r.presentationId === presentationId),
+      false
     );
+
+    // Mask contact details on public SSE broadcast so attendee emails/phones are not leaked over SSE
+    const publicBroadcastResponse =
+      interaction.type === 'contact_form' && typeof normalizedValue === 'object' && !Array.isArray(normalizedValue)
+        ? {
+            ...newResponse,
+            value: {
+              fullName: normalizedValue.fullName,
+              email: maskEmail(normalizedValue.email),
+              ...(normalizedValue.phone ? { phone: maskPhone(normalizedValue.phone) } : {}),
+            },
+          }
+        : newResponse;
 
     broadcastSSE('presentation-responses-updated', {
       presentationId,
       slideId,
       stats: updatedStats,
-      newResponse,
+      newResponse: publicBroadcastResponse,
     });
 
     res.json({
