@@ -18,6 +18,7 @@ import {
   Users,
   SlidersHorizontal,
   Radio,
+  PenTool,
 } from 'lucide-react';
 import {
   Presentation,
@@ -31,6 +32,7 @@ import {
   computeClientSlideStats,
   getInteractionLabel,
 } from './SlideVisualizations';
+import { LiveAnnotationOverlay, AnnotationElement } from './LiveAnnotationOverlay';
 
 interface PresentationLiveStageProps {
   presentation: Presentation;
@@ -63,6 +65,29 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
   const [showNativeControls, setShowNativeControls] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showAnnotationToolbar, setShowAnnotationToolbar] = useState(true);
+  const [isEditingAnnotationText, setIsEditingAnnotationText] = useState(false);
+
+  // Per-slide annotations (drawings, shapes, arrows, text & sticky notes) persisted per presentation
+  const storageKey = `meeting_pres_annotations_${presentation.id}`;
+  const [annotationsBySlide, setAnnotationsBySlide] = useState<Record<string, AnnotationElement[]>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const saved = localStorage.getItem(storageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(annotationsBySlide));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [storageKey, annotationsBySlide]);
 
   const slides = presentation.slides || [];
   const safeIndex = Math.max(0, Math.min(slides.length - 1, liveState.currentSlideIndex || 0));
@@ -134,6 +159,7 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditingAnnotationText) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
@@ -158,7 +184,15 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goToSlide, safeIndex, showQrModal, liveState.votingLocked, liveState.showResultsOnScreen, onUpdateLiveState]);
+  }, [
+    goToSlide,
+    safeIndex,
+    showQrModal,
+    isEditingAnnotationText,
+    liveState.votingLocked,
+    liveState.showResultsOnScreen,
+    onUpdateLiveState,
+  ]);
 
   const currentStats = useMemo(
     () => computeClientSlideStats(currentSlide, responses, presentation.id),
@@ -233,6 +267,21 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
 
           <button
             type="button"
+            id="toggle-annotation-toolbar-btn"
+            onClick={() => setShowAnnotationToolbar((prev) => !prev)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showAnnotationToolbar
+                ? 'bg-blue-600 text-white'
+                : 'bg-white/10 hover:bg-white/15 text-slate-100'
+            }`}
+            title="Çizim ve Not Araç Çubuğunu Aç / Kapat"
+          >
+            <PenTool className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Çizim &amp; Not</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowQrModal((prev) => !prev)}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               showQrModal
@@ -275,7 +324,7 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
       </header>
 
       {/* Main Stage Area */}
-      <main className="flex-1 min-h-0 p-4 sm:p-6 flex items-center justify-center overflow-hidden">
+      <main className="relative flex-1 min-h-0 p-4 sm:p-6 pt-16 sm:pt-16 flex items-center justify-center overflow-hidden">
         {!currentSlide ? (
           <div className="text-center text-slate-400 text-sm">
             Bu sunumda gösterilecek slayt bulunmuyor.
@@ -386,6 +435,22 @@ export const PresentationLiveStage: React.FC<PresentationLiveStageProps> = ({
               />
             </div>
           </div>
+        )}
+
+        {/* Excalidraw-Style Transparent Drawing, Shapes & Notes Overlay */}
+        {currentSlide && (
+          <LiveAnnotationOverlay
+            slideId={currentSlide.id}
+            elements={annotationsBySlide[currentSlide.id] || []}
+            onChangeElements={(nextElements) => {
+              setAnnotationsBySlide((prev) => ({
+                ...prev,
+                [currentSlide.id]: nextElements,
+              }));
+            }}
+            toolbarVisible={showAnnotationToolbar}
+            onEditingTextChange={setIsEditingAnnotationText}
+          />
         )}
       </main>
 
